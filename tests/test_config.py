@@ -37,8 +37,8 @@ def test_load_snowflake_and_dbt_sections(tmp_path: Path) -> None:
     path.write_text(
         "\n".join(
             [
-                "[sameout]",
-                "psi = 0.2",
+                "[stats.margins]",
+                "psi_max = 0.2",
                 "[snowflake]",
                 'account = "acct"',
                 'user = "analyst"',
@@ -46,6 +46,8 @@ def test_load_snowflake_and_dbt_sections(tmp_path: Path) -> None:
                 'project_dir = "warehouse"',
                 'schema = "analytics"',
                 "compile = false",
+                'profile = "sameout"',
+                'target = "dev"',
             ]
         )
         + "\n",
@@ -53,6 +55,8 @@ def test_load_snowflake_and_dbt_sections(tmp_path: Path) -> None:
     )
     cfg = load_config(path)
     assert cfg.psi == 0.2
+    assert cfg.dbt.profile == "sameout"
+    assert cfg.dbt.target == "dev"
     assert cfg.snowflake.account == "acct"
     assert cfg.dbt.project_dir == "warehouse"
     assert cfg.dbt.schema_name == "analytics"

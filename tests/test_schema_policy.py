@@ -24,7 +24,7 @@ def test_addition_checks_existing_values(adapter: DuckDBAdapter, tmp_path: Path)
 def test_shared_order_and_removals(adapter: DuckDBAdapter, tmp_path: Path) -> None:
     path = tmp_path / "sameout.toml"
     path.write_text(
-        "[sameout]\n[schema]\nallow_added_columns = true\n"
+        "[schema]\nallow_added_columns = true\n"
         "[models.orders.schema]\nallow_removed_columns = true\nallow_reordered_columns = true\n"
     )
     cfg = load_config(path)

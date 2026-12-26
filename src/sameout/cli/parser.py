@@ -143,6 +143,21 @@ def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool)
         metavar="SECONDS",
         help="Warehouse statement timeout in seconds; overrides timeout_s",
     )
+    parser.add_argument("--where", help="SQL predicate applied to both sides (overrides config)")
+    parser.add_argument(
+        "--sample",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help="Warehouse sample percentage for both sides (overrides config)",
+    )
+    parser.add_argument(
+        "--exclude-columns",
+        action="append",
+        default=None,
+        metavar="COLUMN",
+        help="Column omitted from comparison (repeatable)",
+    )
     if emit_sql:
         parser.add_argument("--emit-sql", action="store_true", help="Print check SQL instead of executing")
     parser.add_argument("--dialect", choices=SUPPORTED_DIALECTS, default=None)

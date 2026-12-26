@@ -60,7 +60,7 @@ def test_key_checks_are_independent() -> None:
 def test_only_configured_statistical_check_blocks(code: str) -> None:
     actions = dict.fromkeys(["row_count", "null_rate", "nonfinite_rate", "numeric_drift", "categorical_drift"], "info")
     mismatch = Finding(code="row_mismatch", message="different", severity="info")
-    for action, expected in [("info", "equivalent"), ("error", "changed")]:
+    for action, expected in [("info", "equivalent"), ("error", "drifted")]:
         actions[code] = action
         cfg = Config(mode="statistical", checks=StatisticalChecks.model_validate(actions))
         verdict, findings = checks.evaluate(mismatch, ROWS, [FLOAT, TEXT], None, cfg)

@@ -44,7 +44,8 @@ Run `sameout diff --base HEAD --format json` to review an intentional edit. Comp
 ## Interpret check, query and fuzz results
 
 - `identical` / `equivalent`: exit 0
-- `changed`: exit 1. For `fuzz`, read `counterexample.tables`.
+- `changed` / `drifted`: exit 1. For `fuzz`, read `counterexample.tables`.
+- `inconclusive`: exit 3 when `on_inconclusive = "error"` (statistical proof under-powered)
 - usage error: exit 2
 - `unverified`: exit 3 (write SQL, multi-statement SQL, `NOW`/`RANDOM`/`UUID`, timeout, or newly added SQL with no base version)
 

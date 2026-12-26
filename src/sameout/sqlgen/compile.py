@@ -21,6 +21,27 @@ def wrap_query(sql: str, alias: str) -> str:
     return f"{alias} AS (\n  SELECT * FROM (\n{body}\n  ) AS {alias}_src\n)"
 
 
+def apply_query_scope(
+    sql: str,
+    *,
+    dialect: str,
+    where: str | None = None,
+    sample: float | None = None,
+) -> str:
+    """Push optional filter and warehouse sampling guardrails around user SQL."""
+    body = strip_sql(sql)
+    if not where and sample is None:
+        return body
+    d = get_dialect(dialect)
+    from_clause = f"({body}) AS sameout_scoped"
+    if sample is not None:
+        from_clause = f"{from_clause} {d.table_sample(sample)}"
+    scoped = f"SELECT * FROM {from_clause}"
+    if where:
+        scoped = f"{scoped} WHERE {where}"
+    return scoped
+
+
 def cte_prefix(old_sql: str, new_sql: str) -> str:
     return "WITH\n" + wrap_query(old_sql, "sameout_old") + ",\n" + wrap_query(new_sql, "sameout_new")
 

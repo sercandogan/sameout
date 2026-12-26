@@ -154,6 +154,17 @@ def format_aggregates(columns: list[ColumnReport], *, markdown: bool) -> str:
     """Show aggregate changes even when they fall below statistical thresholds."""
     rows = [("Metric", "Before", "After", "Delta")]
     for col in columns:
+        if col.mean_equiv or col.sum_equiv:
+            detail = col.mean_equiv or col.sum_equiv or ""
+            if col.equiv_detail:
+                mean_meta = col.equiv_detail.get("mean") if col.equiv_detail else None
+                if isinstance(mean_meta, dict) and mean_meta.get("ci_low") is not None:
+                    detail = (
+                        f"{detail} "
+                        f"Δ∈[{mean_meta.get('ci_low'):.4g},{mean_meta.get('ci_high'):.4g}] "
+                        f"margin={mean_meta.get('delta')}"
+                    )
+            rows.append((f"Equiv [{col.name}]", detail, "", ""))
         if col.old_total != col.new_total:
             rows.append(_change(f"Total [{col.name}]", col.old_total, col.new_total))
         if col.old_distinct != col.new_distinct:

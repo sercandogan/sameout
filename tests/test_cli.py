@@ -188,8 +188,8 @@ def test_project_and_individual_comparison_policy(tmp_path, monkeypatch, capsys)
     assert compare(1, "--key", "id")["verdict"] == "changed"
     assert compare(1, "--mode", "strict")["verdict"] == "changed"
     Path("new.sql").write_text("SELECT * FROM (VALUES (1, 10), (2, 21)) t(id, amount)")
-    assert compare(1)["verdict"] == "changed"
-    Path("personal.toml").write_text('[sameout]\nmode = "statistical"\n[checks]\nnumeric_drift = "info"\n')
+    assert compare(1)["verdict"] == "drifted"
+    Path("personal.toml").write_text('mode = "statistical"\n[checks]\nnumeric_drift = "info"\n')
     report = compare(0, "--config", "personal.toml")
     assert report["verdict"] == "equivalent"
     assert any(f["code"] == "numeric_drift" and f["severity"] == "info" for f in report["findings"])

@@ -2,6 +2,23 @@
 
 **No sameout configuration is required.** In a dbt project with a working profile, run `sameout check --base origin/main`. For plain SQL, supply the database, for example `sameout check --base HEAD --db warehouse.duckdb`. Both default to strict comparison without a key.
 
+## Canonical layout
+
+Commit a root-level `sameout.toml` (there is no `[sameout]` wrapper). Pydantic validation uses `extra = "forbid"`, so typos fail at load time. Settings are grouped by concern:
+
+| Section | Purpose |
+| --- | --- |
+| Top-level / `[models.<name>]` | `mode`, `key`, `require_key`, `exclude_columns`, `where`, `sample`, `timeout_s` |
+| `[execution]` | `timeout_s`, `allow_nondeterministic`, default `sample` |
+| `[schema]` | Column add/remove/type/order policy |
+| `[stats]` | `confidence` (default 0.95), `fdr` (`bh` or `none`), `min_rows`, `on_inconclusive` |
+| `[stats.margins]` | `row_count_pct`, `mean_rel_tol`, `sum_rel_tol`, `null_rate_delta`, `psi_max`, `ks_max`, `js_max`, `float_decimals`, `topk` |
+| `[checks]` | Per-check `error` / `info` / `off` |
+| `[models.<name>.columns.<col>]` | Per-column contracts (`ignore`, `action`, tolerances) |
+| `[dbt]` | `project_dir`, manifests, `profile`, `target`, `profiles_dir` |
+
+In statistical mode, a pass means **proven equivalence** within margins (TOST for `mean_rel_tol` / `sum_rel_tol`, distributional caps with optional Benjamini–Hochberg on KS). Too few rows yields `inconclusive` per `on_inconclusive`. CLI `--where`, `--sample`, and `--exclude-columns` override file config.
+
 ## Per-model settings
 
 Use the filename without the final `.sql`. Both `models/marts/orders.sql` and `reports/orders.sql` match `[models.orders]`. The match is case-sensitive and independent of dbt. For `query` and `sql --old ... --new ...`, the new filename determines the settings. For Git renames, the new path wins.

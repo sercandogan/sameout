@@ -19,7 +19,14 @@ def emit_results(results: list[tuple[str, CheckResult]], fmt: str, *, analysis: 
     multiple = len(results) > 1
     items: list[dict[str, Any]] = []
     sections: list[str] = []
-    order = {"identical": 0, "equivalent": 1, "changed": 2, "unverified": 3}
+    order = {
+        "identical": 0,
+        "equivalent": 1,
+        "inconclusive": 2,
+        "changed": 3,
+        "drifted": 3,
+        "unverified": 4,
+    }
     worst = max((result for _, result in results), key=lambda result: order[result.verdict])
     for name, result in results:
         if analysis and result.verdict != "unverified":

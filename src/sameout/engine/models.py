@@ -9,7 +9,7 @@ from pydantic import ConfigDict, Field, computed_field
 from sameout.common.keys import Key
 from sameout.common.model import FrozenModel, SameoutModel
 
-Verdict = Literal["identical", "equivalent", "changed", "unverified"]
+Verdict = Literal["identical", "equivalent", "changed", "drifted", "inconclusive", "unverified"]
 FindingSeverity = Literal["error", "info"]
 SchemaChangeKind = Literal["added", "removed", "type", "order"]
 
@@ -22,7 +22,7 @@ EXIT_UNVERIFIED = 3
 def exit_code_for(verdict: Verdict) -> int:
     if verdict in ("identical", "equivalent"):
         return EXIT_OK
-    if verdict == "changed":
+    if verdict in ("changed", "drifted"):
         return EXIT_CHANGED
     return EXIT_UNVERIFIED
 
@@ -100,6 +100,12 @@ class ColumnReport(FrozenModel):
     ks_pvalue: float | None = None
     ks_pvalue_bh: float | None = None
     quantile_edges: list[float] | None = None
+    mean_equiv: str | None = None
+    sum_equiv: str | None = None
+    equiv_detail: dict[str, Any] | None = None
+    checked: bool | None = None
+    margin_mean_rel_tol: float | None = None
+    margin_sum_rel_tol: float | None = None
 
 
 class KeyMetrics(FrozenModel):

@@ -9,7 +9,7 @@ from sameout.adapters.base import Adapter
 from sameout.common.errors import UnverifiedError, UsageError
 from sameout.common.keys import Key, key_columns
 from sameout.config.settings import Config
-from sameout.engine.checks import evaluate
+from sameout.engine.checks import apply_bh_ks, enrich_equivalence_columns, evaluate
 from sameout.engine.models import CheckResult, ColumnReport, Finding, KeyMetrics, RowMetrics, SchemaChange
 from sameout.engine.stats import (
     benjamini_hochberg,
@@ -18,7 +18,7 @@ from sameout.engine.stats import (
     jensen_shannon,
     ks_pvalue,
 )
-from sameout.sqlgen.compile import compile_stage1, compile_stage2, compile_stage3
+from sameout.sqlgen.compile import apply_query_scope, compile_stage1, compile_stage2, compile_stage3
 from sameout.sqlgen.dialects import classify_type, is_categorical_kind, is_numeric_kind
 from sameout.sqlgen.safety import guard_sql, strip_sql
 
@@ -33,6 +33,10 @@ def check_equivalence(
 ) -> CheckResult:
     cfg = config or Config()
     dialect = adapter.dialect
+    where = cfg.where
+    sample = cfg.effective_sample
+    old_sql = apply_query_scope(old_sql, dialect=dialect, where=where, sample=sample)
+    new_sql = apply_query_scope(new_sql, dialect=dialect, where=where, sample=sample)
     try:
         guard_sql(old_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
         guard_sql(new_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
@@ -74,9 +78,11 @@ def check_equivalence(
     }
     # The string encoder casts both sides in SQL without parsing or rounding.
     new_names = {name for name, _ in new_cols}
+    excluded = set(cfg.exclude_columns)
     columns = [
         (name, "string" if name in changed_types else kind)
-        for name, kind in old_cols if name in new_names
+        for name, kind in old_cols
+        if name in new_names and name not in excluded and not _column_ignored(cfg, name)
     ]
     if not columns or any(not allowed.get(c.change, False) for c in schema_changes):
         return CheckResult(
@@ -176,6 +182,8 @@ def check_equivalence(
         )
 
     reports = _column_reports(columns, profile, drift, edges)
+    reports = enrich_equivalence_columns(reports, cfg, rows=rows)
+    reports = apply_bh_ks(reports, cfg)
     key_metrics = _key_metrics(profile, key) if key else None
     verdict, findings = evaluate(mismatch, rows, reports, key_metrics, cfg)
     return CheckResult(
@@ -419,6 +427,11 @@ def _cat_counts(
         elif metric.startswith("new:"):
             new_counts[metric[4:]] = float(value)
     return old_counts, new_counts
+
+
+def _column_ignored(cfg: Config, name: str) -> bool:
+    contract = cfg.column_contracts().get(name)
+    return bool(contract and contract.ignore)
 
 
 def _key_metrics(profile: dict[tuple[str, str, str, str], Any], key: Key) -> KeyMetrics:

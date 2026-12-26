@@ -74,7 +74,7 @@ def test_composite_key_groups_and_fanout(tmp_path, monkeypatch, capsys):
 def test_model_overrides_merge_only_explicit_settings(tmp_path: Path) -> None:
     path = tmp_path / "sameout.toml"
     path.write_text(
-        '[sameout]\nfloat_decimals = 2\n[checks]\nnull_rate = "info"\n'
+        '[stats.margins]\nfloat_decimals = 2\n[checks]\nnull_rate = "info"\n'
         '[models.daily]\nmode = "statistical"\n[models.daily.checks]\nrow_count = "info"\n'
     )
     cfg = load_config(path)

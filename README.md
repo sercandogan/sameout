@@ -71,4 +71,31 @@ key = "order_id"
 key = ["order_id", "product_id"]
 ```
 
+## Statistical equivalence (`sameout.toml`)
+
+Unkeyed comparisons default to **strict** row equality. Set project or per-model `mode = "statistical"` to allow different rows when sameout **proves** equivalence inside configured margins (TOST mean/sum tolerances, PSI/KS/JS caps, row-count and null-rate limits). Verdicts include `equivalent`, `drifted`, and `inconclusive` (when `min_rows` or variance prevent a proof).
+
+```toml
+mode = "statistical"
+
+[stats]
+confidence = 0.95
+min_rows = 100
+on_inconclusive = "error"
+
+[stats.margins]
+mean_rel_tol = 0.01
+psi_max = 0.1
+js_max = 0.1
+
+[models.orders]
+where = "status = 'paid'"
+sample = 10
+
+[models.orders.columns.amount]
+mean_rel_tol = 0.005
+```
+
+CLI overrides (`--where`, `--sample`, `--exclude-columns`) take precedence over file config.
+
 [Configuration](docs/configuration.md) · [dbt, CI and fuzzing](docs/dbt.md) · [Statistical checks](docs/statistics.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

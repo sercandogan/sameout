@@ -30,12 +30,27 @@ from sameout.cli.resolve import (
 )
 from sameout.common.canonical import dumps
 from sameout.common.errors import UnverifiedError, UsageError
+from sameout.config.settings import Config
 from sameout.dbt.resolve import emit_warnings, load_dbt_schema, resolve_model_sql, rewrite_sql_for_fuzz, select_models
 from sameout.engine.check import check_equivalence
 from sameout.engine.models import EXIT_OK, CheckResult
 from sameout.fuzz.search import format_fuzz_text, fuzz_equivalence
 from sameout.git.repo import git_root
 from sameout.sqlgen.dialects import normalize_dialect
+
+
+def _compare_cfg(cfg: Config, path: str, options: CheckOptions | QueryOptions) -> Config:
+    raw_exclude = getattr(options, "exclude_columns", None)
+    exclude = list(raw_exclude) if raw_exclude else None
+    return cfg.for_model(
+        path,
+        key=options.key,
+        mode=options.mode,
+        where=options.where,
+        sample=options.sample,
+        exclude_columns=exclude,
+        timeout_s=options.timeout,
+    )
 
 
 def cmd_check(options: CheckOptions) -> int:
@@ -65,7 +80,7 @@ def cmd_check(options: CheckOptions) -> int:
         dialect = normalize_dialect(options.dialect or runtime.dialect)
         chunks = []
         for change in changes:
-            model_cfg = cfg.for_model(change.path, key=options.key, mode=options.mode)
+            model_cfg = _compare_cfg(cfg, change.path, options)
             old_sql, new_sql = sql_for_change(change, options.base, root, options, cfg, project)
             chunks.append(emit_pair(old_sql, new_sql, dialect, model_cfg))
         sys.stdout.write("\n".join(chunks))
@@ -74,7 +89,7 @@ def cmd_check(options: CheckOptions) -> int:
     try:
         results: list[tuple[str, CheckResult]] = []
         for change in changes:
-            model_cfg = cfg.for_model(change.path, key=options.key, mode=options.mode)
+            model_cfg = _compare_cfg(cfg, change.path, options)
             try:
                 result = check_change(change, options.base, root, adapter, model_cfg, options, project)
             except UnverifiedError as exc:
@@ -88,7 +103,7 @@ def cmd_check(options: CheckOptions) -> int:
 
 
 def cmd_query(options: QueryOptions) -> int:
-    cfg = config_from_options(options).for_model(options.new, key=options.key, mode=options.mode)
+    cfg = _compare_cfg(config_from_options(options), options.new, options)
     project = dbt_project(options, cfg, search_from=Path.cwd())
     old_sql = read_and_resolve(options.old, options, cfg, project)
     new_sql = read_and_resolve(options.new, options, cfg, project)
@@ -139,7 +154,7 @@ def cmd_fuzz(options: FuzzOptions) -> int:
         schema=schema,
         max_examples=options.max_examples,
         seed=options.seed,
-        timeout_s=cfg.timeout_s,
+        timeout_s=cfg.effective_timeout_s,
         allow_nondeterministic=cfg.allow_nondeterministic,
     )
     if options.format == "json":
