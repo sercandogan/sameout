@@ -1,0 +1,186 @@
+"""Text and Markdown summaries."""
+
+from __future__ import annotations
+
+from decimal import Decimal, localcontext
+from typing import Any
+
+from sameout.common.canonical import dumps
+from sameout.engine.models import CheckResult, ColumnReport, Finding, SchemaChange
+
+
+def format_json(result: CheckResult | dict[str, Any]) -> str:
+    payload = result.to_dict() if isinstance(result, CheckResult) else result
+    return dumps(payload)
+
+
+def format_text(result: CheckResult) -> str:
+    rows = result.rows
+    lines = [
+        f"verdict: {result.verdict}",
+        f"dialect: {result.dialect}",
+    ]
+    if result.message:
+        lines.append(f"message: {result.message}")
+    if rows:
+        delta = _row_delta(rows.old_n, rows.new_n)
+        suffix = f" delta={delta}" if delta else ""
+        lines.append(f"rows: old={rows.old_n} new={rows.new_n}{suffix}")
+    if result.schema_changes:
+        lines.append("schema_changes:")
+        for change in result.schema_changes:
+            lines.append(_schema_change_line(change))
+    columns = {column.name: column for column in result.columns}
+    for severity, heading in (("error", "failing checks:"), ("info", "notes:")):
+        group = [finding for finding in result.findings if finding.severity == severity]
+        if group:
+            lines.append(heading)
+        for finding in group:
+            lines.append(f"  - {_finding_line(finding)}")
+            lines.extend(_details(finding, columns.get(finding.column or "")))
+    if result.stages_run:
+        lines.append("stages_run: " + ",".join(str(s) for s in result.stages_run))
+    return "\n".join(lines) + "\n"
+
+
+def format_markdown(result: CheckResult, *, title: str = "sameout") -> str:
+    rows = result.rows
+    old_n = rows.old_n if rows.old_n is not None else ""
+    new_n = rows.new_n if rows.new_n is not None else ""
+    lines = [
+        f"## {title}",
+        "",
+        f"**Verdict:** `{result.verdict}`",
+        "",
+        "| Field | Value |",
+        "| --- | --- |",
+        f"| Old rows | {old_n} |",
+        f"| New rows | {new_n} |",
+        f"| Row delta | {_row_delta(rows.old_n, rows.new_n) or '0'} |",
+        f"| Dialect | {result.dialect} |",
+        f"| Stages | {', '.join(str(s) for s in result.stages_run) or '—'} |",
+        "",
+    ]
+    if result.message:
+        lines.extend([result.message, ""])
+    if result.schema_changes:
+        lines.extend(["### Schema changes", "", "| Change | Column |", "| --- | --- |"])
+        for change in result.schema_changes:
+            lines.append(f"| {change.change} | {change.column or ''} |")
+        lines.append("")
+    failing = [finding for finding in result.findings if finding.severity != "info"]
+    notes = [finding for finding in result.findings if finding.severity == "info"]
+    if failing:
+        lines.extend(["### Failing checks", "", "| Check | Column | Detail |", "| --- | --- | --- |"])
+        for finding in failing:
+            lines.append(f"| {finding.code} | {finding.column or ''} | {finding.message} |")
+        lines.append("")
+    if notes:
+        lines.extend(["### Notes", "", "| Check | Column | Detail |", "| --- | --- | --- |"])
+        for finding in notes:
+            lines.append(f"| {finding.code} | {finding.column or ''} | {finding.message} |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _schema_change_line(change: SchemaChange) -> str:
+    column = change.column or ""
+    return f"  - {change.change} {column}".rstrip()
+
+
+def _finding_line(finding: Finding) -> str:
+    suffix = f" [{finding.column}]" if finding.column else ""
+    return f"{finding.code}{suffix}: {finding.message}"
+
+
+Number = int | float | str | None
+
+
+def _number(value: Decimal) -> str:
+    text = format(value, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _change(label: str, old: Number, new: Number, *, rate: bool = False) -> tuple[str, str, str, str]:
+    # Keep integer and fixed-point metrics exact, including values above 2**53.
+    with localcontext() as ctx:
+        ctx.prec = 80
+        scale = 100 if rate else 1
+        before = Decimal(str(old)) * scale if old is not None else None
+        after = Decimal(str(new)) * scale if new is not None else None
+        unit = "%" if rate else ""
+        if before is None or after is None:
+            left = _number(before) + unit if before is not None else "NULL"
+            right = _number(after) + unit if after is not None else "NULL"
+            return label, left, right, "n/a"
+        delta = after - before
+        # Shorten floating-point averages only when the displayed difference stays accurate.
+        if isinstance(old, float) or isinstance(new, float):
+            rounded = (Decimal(f"{before:.8g}"), Decimal(f"{after:.8g}"), Decimal(f"{delta:.8g}"))
+            if rounded[1] - rounded[0] == rounded[2]:
+                before, after, delta = rounded
+        left = _number(before) + unit
+        right = _number(after) + unit
+        signed = ("+" if delta > 0 else "") + _number(delta)
+        return label, left, right, signed + (" pp" if rate else "")
+
+
+def _details(f: Finding, column: ColumnReport | None) -> list[str]:
+    rows = [("Metric", "Before", "After", "Delta")]
+    if f.code == "numeric_drift":
+        for label, old, new in (
+            ("Min", f.old_min, f.new_min),
+            ("Mean", f.old_mean, f.new_mean),
+            ("Max", f.old_max, f.new_max),
+        ):
+            if old is not None or new is not None:
+                rows.append(_change(label, old, new))
+    elif f.code == "null_rate" and column:
+        rows.append(_change("NULL rate", column.old_null_rate, column.new_null_rate, rate=True))
+    elif f.code == "nonfinite_rate" and column:
+        rows.append(_change("NaN/Inf rate", column.old_nonfinite_rate, column.new_nonfinite_rate, rate=True))
+    elif f.code == "fanout" and f.old_dup_keys is not None:
+        rows.append(_change("Duplicate keys", f.old_dup_keys, f.new_dup_keys))
+        rows.append(_change("Max rows/key", f.old_max_rows_per_key, f.new_max_rows_per_key))
+    elif f.code == "key_groups":
+        rows.append(_change("Key groups", f.old_groups, f.new_groups))
+    if len(rows) == 1:
+        scores = [f"{name}={value:.6g}" for name, value in (("PSI", f.psi), ("JS", f.js)) if value is not None]
+        return ["    " + "  ".join(scores)] if scores else []
+    return _aligned_rows(rows)
+
+
+def format_aggregates(columns: list[ColumnReport], *, markdown: bool) -> str:
+    """Show aggregate changes even when they fall below statistical thresholds."""
+    rows = [("Metric", "Before", "After", "Delta")]
+    for col in columns:
+        if col.old_total != col.new_total:
+            rows.append(_change(f"Total [{col.name}]", col.old_total, col.new_total))
+        if col.old_distinct != col.new_distinct:
+            rows.append(_change(f"Distinct [{col.name}]", col.old_distinct, col.new_distinct))
+    if len(rows) == 1:
+        return ""
+    if markdown:
+        table = ["| " + " | ".join(row) + " |" for row in rows]
+        table.insert(1, "| --- | ---: | ---: | ---: |")
+        return "\n### Aggregate changes\n\n" + "\n".join(table) + "\n"
+    return "aggregate changes:\n" + "\n".join(_aligned_rows(rows)) + "\n"
+
+
+def _aligned_rows(rows: list[tuple[str, str, str, str]]) -> list[str]:
+    widths = [max(map(len, cells)) for cells in zip(*rows, strict=True)]
+    return [
+        f"    {label:<{widths[0]}}  {old:>{widths[1]}}  {new:>{widths[2]}}  {delta:>{widths[3]}}"
+        for label, old, new, delta in rows
+    ]
+
+
+def _row_delta(old_n: Any, new_n: Any) -> str:
+    try:
+        delta = int(new_n) - int(old_n)
+    except (TypeError, ValueError):
+        return ""
+    if delta == 0:
+        return "0"
+    sign = "+" if delta > 0 else ""
+    return f"{sign}{delta}"

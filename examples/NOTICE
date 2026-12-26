@@ -1,0 +1,14 @@
+sameout examples include adapted SQL and seed data from:
+
+  dbt-labs/jaffle_shop_duckdb
+  https://github.com/dbt-labs/jaffle_shop_duckdb
+  Copyright dbt Labs and contributors
+  Licensed under the Apache License, Version 2.0
+
+The files examples/old.sql, examples/load.sql, and examples/seeds/*.csv are
+derived from that project. Jinja was compiled to plain SQL, and examples/new.sql
+is an equivalent rewrite of the compiled orders model.
+
+You may obtain a copy of the Apache License at:
+
+  http://www.apache.org/licenses/LICENSE-2.0

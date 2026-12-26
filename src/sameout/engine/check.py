@@ -1,0 +1,419 @@
+"""Three-stage SQL pushdown equivalence engine."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+from sameout.adapters.base import Adapter
+from sameout.common.errors import UnverifiedError, UsageError
+from sameout.common.keys import Key, key_columns
+from sameout.config.settings import Config
+from sameout.engine.checks import evaluate
+from sameout.engine.models import CheckResult, ColumnReport, Finding, KeyMetrics, RowMetrics, SchemaChange
+from sameout.engine.stats import (
+    benjamini_hochberg,
+    categorical_psi,
+    collapse_edges,
+    jensen_shannon,
+    ks_pvalue,
+)
+from sameout.sqlgen.compile import compile_stage1, compile_stage2, compile_stage3
+from sameout.sqlgen.dialects import classify_type, is_categorical_kind, is_numeric_kind
+from sameout.sqlgen.safety import guard_sql, strip_sql
+
+
+def check_equivalence(
+    old_sql: str,
+    new_sql: str,
+    adapter: Adapter,
+    config: Config | None = None,
+    *,
+    analysis: bool = False,
+) -> CheckResult:
+    cfg = config or Config()
+    dialect = adapter.dialect
+    try:
+        guard_sql(old_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
+        guard_sql(new_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
+    except UnverifiedError as exc:
+        return CheckResult(verdict="unverified", dialect=dialect, message=str(exc))
+
+    old_schema = adapter.describe(strip_sql(old_sql))
+    new_schema = adapter.describe(strip_sql(new_sql))
+    schema_changes = _schema_diff(old_schema, new_schema)
+    old_cols = [(name, classify_type(typ)) for name, typ in old_schema]
+    new_cols = [(name, classify_type(typ)) for name, typ in new_schema]
+
+    key = cfg.key
+    if key:
+        old_names = {name for name, _ in old_schema}
+        new_names = {name for name, _ in new_schema}
+        resolved = []
+        for name in key_columns(key):
+            column = _resolve_output_key(name, old_names, new_names, dialect)
+            if column is None:
+                if cfg.require_key:
+                    raise UsageError(f"key column {name!r} is missing from query output")
+                key = None
+                break
+            resolved.append(column)
+        else:
+            if len(set(resolved)) != len(resolved):
+                raise UsageError("key columns must resolve to distinct output columns")
+            key = resolved[0] if len(resolved) == 1 else tuple(resolved)
+
+    if schema_changes:
+        return CheckResult(
+            verdict="changed",
+            dialect=dialect,
+            schema_changes=schema_changes,
+            findings=[
+                Finding(
+                    code="schema",
+                    message="output schema differs",
+                    severity="error",
+                )
+            ],
+            columns=_column_stub(old_cols, new_cols),
+            stages_run=[],
+            rows=RowMetrics(),
+        )
+
+    columns = old_cols
+    stage1_sql = compile_stage1(
+        old_sql,
+        new_sql,
+        columns,
+        dialect=dialect,
+        float_decimals=cfg.float_decimals,
+        key=key,
+    )
+    stage1 = adapter.execute(stage1_sql)
+    if not stage1:
+        raise UnverifiedError("stage 1 returned no metrics")
+    s1 = stage1[0]
+    checksum = ("sum1", "sum2", "xor1", "xor2")
+    rows = RowMetrics(
+        old_n=_as_int(s1.get("old_n")),
+        new_n=_as_int(s1.get("new_n")),
+        old_checksum=[str(s1.get(f"old_{part}")) for part in checksum],
+        new_checksum=[str(s1.get(f"new_{part}")) for part in checksum],
+    )
+    metric = "keyed_mismatches" if key else "row_mismatches"
+    if _as_int(s1.get(metric)) == 0:
+        return CheckResult(
+            verdict="identical",
+            dialect=dialect,
+            rows=rows,
+            schema_changes=[],
+            findings=[],
+            columns=[ColumnReport(kind=kind, name=name) for name, kind in columns],
+            stages_run=[1],
+        )
+
+    strict = key is not None or cfg.mode == "strict"
+    mismatch = Finding(
+        code="keyed_mismatch" if key else "row_mismatch",
+        key=key,
+        message=f"rows differ for key {key!r} after numeric rounding" if key else "normalized rows differ",
+        severity="error" if strict else "info",
+    )
+
+    stages = [1]
+    try:
+        stage2_sql = compile_stage2(
+            old_sql,
+            new_sql,
+            columns,
+            dialect=dialect,
+            key=key,
+            topk=cfg.topk,
+            include_totals=analysis,
+        )
+        profile_rows = adapter.execute(stage2_sql)
+        stages.append(2)
+        profile = _parse_stage2(profile_rows)
+        edges = _baseline_edges(profile, columns)
+        topk_values = _baseline_topk(profile, columns)
+
+        stage3_sql = compile_stage3(
+            old_sql,
+            new_sql,
+            columns,
+            dialect=dialect,
+            edges=edges,
+            topk_values=topk_values,
+        )
+        drift_rows = adapter.execute(stage3_sql)
+        stages.append(3)
+        drift = _parse_stage3(drift_rows)
+    except UnverifiedError as exc:
+        if not strict:
+            raise
+        return CheckResult(
+            verdict="unverified" if analysis else "changed",
+            dialect=dialect,
+            findings=[mismatch],
+            rows=rows,
+            stages_run=stages,
+            message=f"Diagnostic queries incomplete: {exc}",
+        )
+
+    reports = _column_reports(columns, profile, drift, edges)
+    key_metrics = _key_metrics(profile, key) if key else None
+    verdict, findings = evaluate(mismatch, rows, reports, key_metrics, cfg)
+    return CheckResult(
+        verdict=verdict,
+        dialect=dialect,
+        rows=rows,
+        schema_changes=[],
+        findings=findings,
+        columns=reports,
+        stages_run=stages,
+    )
+
+
+def _column_reports(
+    columns: list[tuple[str, str]],
+    profile: dict[tuple[str, str, str, str], Any],
+    drift: dict[tuple[str, str, str], Any],
+    edges: dict[str, list[float]],
+) -> list[ColumnReport]:
+    """Build the same aggregate reports regardless of which checks block the run."""
+    reports: list[ColumnReport] = []
+    numeric_indices: list[int] = []
+    p_values: list[float] = []
+    for name, kind in columns:
+        values: dict[str, Any] = {}
+        for side in ("old", "new"):
+            values[f"{side}_distinct"] = _metric(profile, side, "column", name, "n_distinct")
+            if is_numeric_kind(kind):
+                for stat in ("min", "max", "mean", "std", "total"):
+                    values[f"{side}_{stat}"] = _metric(profile, side, "column", name, stat)
+
+        rates = ("null_rate", "nonfinite_rate") if kind == "float" else ("null_rate",)
+        for rate in rates:
+            old = _metric(profile, "old", "column", name, rate)
+            new = _metric(profile, "new", "column", name, rate)
+            values[f"old_{rate}"] = old
+            values[f"new_{rate}"] = new
+            if old is not None and new is not None:
+                values[f"{rate}_delta"] = abs(new - old)
+
+        if is_numeric_kind(kind):
+            psi = _as_float(drift.get(("numeric", name, "psi")))
+            ks = _as_float(drift.get(("numeric", name, "ks")))
+            n_old = _as_int(drift.get(("numeric", name, "n_old"), 0))
+            n_new = _as_int(drift.get(("numeric", name, "n_new"), 0))
+            p_value = ks_pvalue(ks or 0.0, n_old, n_new)
+            values.update(psi=psi, ks=ks, ks_pvalue=p_value, quantile_edges=edges.get(name, []))
+            if psi is not None:
+                numeric_indices.append(len(reports))
+                p_values.append(p_value)
+        elif is_categorical_kind(kind):
+            old_counts, new_counts = _cat_counts(drift, name)
+            values["psi"] = categorical_psi(old_counts, new_counts)
+            values["js"] = jensen_shannon(old_counts, new_counts)
+        reports.append(ColumnReport(name=name, kind=kind, **values))
+
+    for index, adjusted in zip(numeric_indices, benjamini_hochberg(p_values), strict=True):
+        reports[index] = reports[index].model_copy(update={"ks_pvalue_bh": adjusted})
+    return reports
+
+
+def _resolve_output_key(
+    key: str,
+    old_names: set[str],
+    new_names: set[str],
+    dialect: str,
+) -> str | None:
+    if key in old_names and key in new_names:
+        return key
+    if dialect != "snowflake":
+        return None
+    old_map = {name.lower(): name for name in old_names}
+    new_map = {name.lower(): name for name in new_names}
+    folded = key.lower()
+    if folded in old_map and folded in new_map and old_map[folded] == new_map[folded]:
+        return old_map[folded]
+    return None
+
+
+def _schema_diff(
+    old_schema: list[tuple[str, str]], new_schema: list[tuple[str, str]]
+) -> list[SchemaChange]:
+    changes: list[SchemaChange] = []
+    old_map = {name: typ for name, typ in old_schema}
+    new_map = {name: typ for name, typ in new_schema}
+    for name, typ in old_schema:
+        if name not in new_map:
+            changes.append(SchemaChange(change="removed", column=name, old_type=typ))
+        elif classify_type(typ) != classify_type(new_map[name]):
+            changes.append(
+                SchemaChange(
+                    change="type",
+                    column=name,
+                    new_type=new_map[name],
+                    old_type=typ,
+                )
+            )
+    for name, typ in new_schema:
+        if name not in old_map:
+            changes.append(SchemaChange(change="added", column=name, new_type=typ))
+    old_names = [n for n, _ in old_schema]
+    new_names = [n for n, _ in new_schema]
+    if not changes and old_names != new_names:
+        changes.append(SchemaChange(change="order", new=new_names, old=old_names))
+    changes.sort(key=lambda change: (change.change, change.column or ""))
+    return changes
+
+
+def _column_stub(
+    old_cols: list[tuple[str, str]], new_cols: list[tuple[str, str]]
+) -> list[ColumnReport]:
+    names = sorted({n for n, _ in old_cols} | {n for n, _ in new_cols})
+    old_map = dict(old_cols)
+    new_map = dict(new_cols)
+    return [
+        ColumnReport(
+            name=name,
+            new_kind=new_map.get(name),
+            old_kind=old_map.get(name),
+        )
+        for name in names
+    ]
+
+
+def _as_int(value: Any, default: int | None = None) -> int:
+    if value is None:
+        if default is not None:
+            return default
+        raise UnverifiedError("expected integer metric")
+    return int(value)
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    return float(value)
+
+
+def _parse_stage2(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str, str], Any]:
+    parsed: dict[tuple[str, str, str, str], Any] = {}
+    for row in rows:
+        key = (
+            str(row.get("side", "")),
+            str(row.get("kind", "")),
+            str(row.get("column_name", "")),
+            str(row.get("metric", "")),
+        )
+        parsed[key] = row.get("value")
+    return parsed
+
+
+def _metric(
+    profile: dict[tuple[str, str, str, str], Any],
+    side: str,
+    kind: str,
+    column: str,
+    metric: str,
+) -> Any:
+    value = profile.get((side, kind, column, metric))
+    if value is None or value == "":
+        return None
+    try:
+        if metric in {
+            "n",
+            "nulls",
+            "n_distinct",
+            "n_groups",
+            "n_dup_keys",
+            "max_rows_per_key",
+        }:
+            return int(Decimal(str(value)))
+        if metric in {"min", "max", "mean", "total"}:
+            exact = Decimal(str(value))
+            if exact == exact.to_integral_value():
+                return int(exact)
+            # Preserve significant digits in JSON when a float cannot represent them.
+            if Decimal(str(float(exact))) != exact:
+                return str(exact)
+        return float(value)
+    except (TypeError, ValueError):
+        return value
+
+
+def _baseline_edges(
+    profile: dict[tuple[str, str, str, str], Any], columns: list[tuple[str, str]]
+) -> dict[str, list[float]]:
+    edges: dict[str, list[float]] = {}
+    for name, kind in columns:
+        if not is_numeric_kind(kind):
+            continue
+        values: list[float] = []
+        for i in range(11):
+            raw = profile.get(("old", "quantile", name, f"q{i}"))
+            if raw is None or raw == "":
+                continue
+            number = float(raw)
+            if number != number or number in {float("inf"), float("-inf")}:
+                continue
+            values.append(number)
+        collapsed = collapse_edges(values)
+        if collapsed:
+            edges[name] = collapsed
+    return edges
+
+
+def _baseline_topk(
+    profile: dict[tuple[str, str, str, str], Any], columns: list[tuple[str, str]]
+) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for name, kind in columns:
+        if not is_categorical_kind(kind):
+            continue
+        items: list[tuple[int, str]] = []
+        for (side, knd, column, metric), value in profile.items():
+            if side == "old" and knd == "topk" and column == name:
+                items.append((int(float(value)), metric))
+        items.sort(key=lambda t: (-t[0], t[1]))
+        out[name] = [metric for _, metric in items]
+    return out
+
+
+def _parse_stage3(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], Any]:
+    parsed: dict[tuple[str, str, str], Any] = {}
+    for row in rows:
+        parsed[(str(row.get("kind")), str(row.get("column_name")), str(row.get("metric")))] = row.get(
+            "value"
+        )
+    return parsed
+
+
+def _cat_counts(
+    drift: dict[tuple[str, str, str], Any], column: str
+) -> tuple[dict[str, float], dict[str, float]]:
+    old_counts: dict[str, float] = {}
+    new_counts: dict[str, float] = {}
+    for (kind, col, metric), value in drift.items():
+        if kind != "categorical" or col != column:
+            continue
+        if metric.startswith("old:"):
+            old_counts[metric[4:]] = float(value)
+        elif metric.startswith("new:"):
+            new_counts[metric[4:]] = float(value)
+    return old_counts, new_counts
+
+
+def _key_metrics(profile: dict[tuple[str, str, str, str], Any], key: Key) -> KeyMetrics:
+    label = ", ".join(key_columns(key))
+    return KeyMetrics(
+        name=key,
+        old_groups=_metric(profile, "old", "key", label, "n_groups") or 0,
+        new_groups=_metric(profile, "new", "key", label, "n_groups") or 0,
+        old_dups=_metric(profile, "old", "key", label, "n_dup_keys") or 0,
+        new_dups=_metric(profile, "new", "key", label, "n_dup_keys") or 0,
+        old_max=_metric(profile, "old", "key", label, "max_rows_per_key") or 0,
+        new_max=_metric(profile, "new", "key", label, "max_rows_per_key") or 0,
+    )

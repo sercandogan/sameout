@@ -1,0 +1,77 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    tables:
+      - name: orders
+        columns:
+          - name: order_id
+            data_type: integer
+            tests:
+              - unique
+              - not_null
+          - name: customer_id
+            data_type: integer
+            tests:
+              - not_null
+          - name: amount
+            data_type: double
+          - name: status
+            data_type: varchar
+            tests:
+              - accepted_values:
+                  values: ["paid", "refund"]
+      - name: customers
+        columns:
+          - name: customer_id
+            data_type: integer
+            tests:
+              - unique
+              - not_null
+          - name: region
+            data_type: varchar
+            tests:
+              - accepted_values:
+                  values: ["west", "east", "north"]
+
+models:
+  - name: stg_orders
+    columns:
+      - name: order_id
+        data_type: integer
+        tests:
+          - unique
+          - not_null
+      - name: customer_id
+        data_type: integer
+        tests:
+          - not_null
+      - name: amount
+        data_type: double
+      - name: status
+        data_type: varchar
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["paid", "refund"]
+  - name: stg_customers
+    columns:
+      - name: customer_id
+        data_type: integer
+        tests:
+          - unique
+          - not_null
+      - name: region
+        data_type: varchar
+  - name: fct_orders
+    columns:
+      - name: order_id
+        data_type: integer
+        tests:
+          - unique
+          - not_null
+      - name: region
+        data_type: varchar
+      - name: amount
+        data_type: double

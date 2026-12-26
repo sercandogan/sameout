@@ -1,0 +1,26 @@
+sameout_demo:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: warehouse.duckdb
+    snowflake:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT', 'xy12345.us-east-1') }}"
+      user: "{{ env_var('SNOWFLAKE_USER', 'analyst') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD', 'profile_secret') }}"
+      warehouse: TRANSFORM
+      database: ANALYTICS
+      schema: PUBLIC
+      role: ANALYST
+    postgres:
+      type: postgres
+      host: localhost
+      port: 5432
+      user: analyst
+      password: "{{ env_var('PGPASSWORD', 'pg_secret') }}"
+      dbname: analytics
+      schema: public
+    ci:
+      type: duckdb
+      path: "{{ env_var('SAMEOUT_DUCKDB', 'warehouse.duckdb') }}"

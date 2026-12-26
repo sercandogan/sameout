@@ -1,0 +1,77 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+    "project_name": "sameout_demo"
+  },
+  "nodes": {
+    "model.sameout_demo.stg_orders": {
+      "resource_type": "model",
+      "name": "stg_orders",
+      "alias": "stg_orders",
+      "schema": "staging",
+      "tags": ["staging"],
+      "original_file_path": "models/staging/stg_orders.sql",
+      "compiled_path": "target/compiled/sameout_demo/models/staging/stg_orders.sql",
+      "compiled_code": "select\n    order_id,\n    customer_id,\n    amount,\n    status\nfrom raw.orders\nwhere status = 'paid'\n",
+      "columns": {
+        "order_id": {"name": "order_id", "data_type": "integer"},
+        "customer_id": {"name": "customer_id", "data_type": "integer"},
+        "amount": {"name": "amount", "data_type": "double"},
+        "status": {"name": "status", "data_type": "varchar"}
+      }
+    },
+    "model.sameout_demo.stg_customers": {
+      "resource_type": "model",
+      "name": "stg_customers",
+      "alias": "stg_customers",
+      "schema": "staging",
+      "tags": ["staging"],
+      "original_file_path": "models/staging/stg_customers.sql",
+      "compiled_path": "target/compiled/sameout_demo/models/staging/stg_customers.sql",
+      "compiled_code": "select\n    customer_id,\n    region\nfrom raw.customers\n",
+      "columns": {
+        "customer_id": {"name": "customer_id", "data_type": "integer"},
+        "region": {"name": "region", "data_type": "varchar"}
+      }
+    },
+    "model.sameout_demo.fct_orders": {
+      "resource_type": "model",
+      "name": "fct_orders",
+      "alias": "fct_orders",
+      "schema": "marts",
+      "tags": ["finance"],
+      "original_file_path": "models/marts/fct_orders.sql",
+      "compiled_path": "target/compiled/sameout_demo/models/marts/fct_orders.sql",
+      "compiled_code": "select\n    o.order_id,\n    c.region,\n    o.amount\nfrom staging.stg_orders as o\njoin staging.stg_customers as c\n    on c.customer_id = o.customer_id\n",
+      "columns": {
+        "order_id": {"name": "order_id", "data_type": "integer"},
+        "region": {"name": "region", "data_type": "varchar"},
+        "amount": {"name": "amount", "data_type": "double"}
+      }
+    }
+  },
+  "sources": {
+    "source.sameout_demo.raw.orders": {
+      "source_name": "raw",
+      "name": "orders",
+      "schema": "raw",
+      "identifier": "orders",
+      "columns": {
+        "order_id": {"name": "order_id", "data_type": "integer"},
+        "customer_id": {"name": "customer_id", "data_type": "integer"},
+        "amount": {"name": "amount", "data_type": "double"},
+        "status": {"name": "status", "data_type": "varchar"}
+      }
+    },
+    "source.sameout_demo.raw.customers": {
+      "source_name": "raw",
+      "name": "customers",
+      "schema": "raw",
+      "identifier": "customers",
+      "columns": {
+        "customer_id": {"name": "customer_id", "data_type": "integer"},
+        "region": {"name": "region", "data_type": "varchar"}
+      }
+    }
+  }
+}

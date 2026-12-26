@@ -1,0 +1,11 @@
+name: sameout_demo
+version: "1.0.0"
+config-version: 2
+profile: sameout_demo
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+target-path: target
+vars:
+  sameout_demo:
+    order_status: paid
