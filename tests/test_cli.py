@@ -215,6 +215,41 @@ def test_key_diagnostic_settings_preserve_failure(tmp_path, monkeypatch, capsys)
         assert hidden not in codes
 
 
+def test_timeout_flag_overrides_config(tmp_path, monkeypatch, capsys):
+    from sameout.cli import resolve
+
+    monkeypatch.chdir(tmp_path)
+    Path("old.sql").write_text("SELECT 1 AS id\n", encoding="utf-8")
+    Path("new.sql").write_text("SELECT 1 AS id\n", encoding="utf-8")
+    Path("sameout.toml").write_text("timeout_s = 90\n", encoding="utf-8")
+    seen: dict[str, float] = {}
+    real = resolve.open_adapter
+
+    def capture(db=None, **kwargs):  # type: ignore[no-untyped-def]
+        seen["timeout_s"] = kwargs["timeout_s"]
+        return real(db, **kwargs)
+
+    monkeypatch.setattr(resolve, "open_adapter", capture)
+    args = ["query", "--old", "old.sql", "--new", "new.sql", "--db", ":memory:", "--format", "json"]
+    assert main(args) == 0
+    assert seen["timeout_s"] == 90
+    assert main([*args, "--timeout", "120"]) == 0
+    assert seen["timeout_s"] == 120
+    capsys.readouterr()
+
+
+def test_invalid_timeout_is_usage_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("old.sql").write_text("SELECT 1 AS id\n", encoding="utf-8")
+    Path("new.sql").write_text("SELECT 1 AS id\n", encoding="utf-8")
+    args = ["query", "--old", "old.sql", "--new", "new.sql", "--db", ":memory:"]
+    assert main([*args, "--timeout", "0"]) == 2
+    assert main([*args, "--timeout", "-5"]) == 2
+    err = capsys.readouterr().err
+    assert "timeout" in err.lower()
+    assert "Traceback" not in err
+
+
 def test_comparison_help_explains_statistical_checks(capsys):
     for command in ("check", "query"):
         assert main([command, "--help"]) == 0

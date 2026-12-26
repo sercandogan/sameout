@@ -4,6 +4,7 @@ psi = 0.1
 null_rate_delta = 0.0
 float_decimals = 6
 allow_nondeterministic = false
+timeout_s = 30
 
 # Optional overrides by SQL filename (without .sql), with or without dbt.
 # [models.orders]

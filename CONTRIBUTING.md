@@ -6,10 +6,13 @@ Use Python 3.11 or newer. From the repository root, create a local environment a
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -e '.[dev]'
+pre-commit install --hook-type pre-commit --hook-type commit-msg
 python -m pytest
 ruff check src tests
 mypy src/sameout
 ```
+
+Write commit messages with Commitizen, for example `feat: raise warehouse timeouts for large scans`. The commit-msg hook rejects messages that are not conventional commits.
 
 ## Follow one comparison
 

@@ -66,6 +66,13 @@ def build_parser() -> argparse.ArgumentParser:
     fuzz.add_argument("--format", choices=("json", "text"), default="text")
     fuzz.add_argument("--config", help="Path to sameout.toml")
     fuzz.add_argument("--allow-nondeterministic", action="store_true")
+    fuzz.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Search timeout in seconds; overrides timeout_s",
+    )
     _add_dbt_args(fuzz)
 
     dbt = sub.add_parser("dbt", help="Inspect or resolve dbt models")
@@ -129,6 +136,13 @@ def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool)
     parser.add_argument("--config", help="Path to sameout.toml")
     parser.add_argument("--format", choices=("json", "text", "markdown"), default="text")
     parser.add_argument("--allow-nondeterministic", action="store_true")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Warehouse statement timeout in seconds; overrides timeout_s",
+    )
     if emit_sql:
         parser.add_argument("--emit-sql", action="store_true", help="Print check SQL instead of executing")
     parser.add_argument("--dialect", choices=SUPPORTED_DIALECTS, default=None)
