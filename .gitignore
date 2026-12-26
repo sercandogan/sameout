@@ -14,3 +14,12 @@ build/
 .coverage
 htmlcov/
 .DS_Store
+
+# Local credentials and dbt profiles
+.env
+.env.*
+!.env.example
+profiles.yml
+!tests/fixtures/dbt_project/profiles.yml
+*.p8
+*.pem

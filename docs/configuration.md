@@ -33,6 +33,24 @@ sameout check models/order_items.sql --base HEAD --key order_id --key product_id
 
 The warehouse groups by the complete tuple, including NULLs. Each key column matches exactly. Rounding applies to non-key numeric values. JSON findings use a string for one key and an array for a composite key.
 
+## Allow an intentional schema change
+
+By default, any detected schema change fails the check. To add a column to `orders.sql` and still check the existing values, use this policy in `sameout.toml`.
+
+```toml
+[models.orders.schema]
+allow_added_columns = true
+allow_removed_columns = false
+allow_type_changes = false
+allow_reordered_columns = false
+```
+
+Use `[schema]` for project defaults. Models inherit each option separately. All four default to false.
+
+Allowed changes appear in `schema_changes`. sameout compares shared columns by name in the warehouse using the selected comparison mode. A passing result with a schema change is `equivalent`. Values in new or removed columns are unchecked. If no columns remain in common, the check fails.
+
+Order refers to the relative order of shared columns. Type changes refer to changes between type categories, such as integer to string. When allowed, sameout compares those values as warehouse text, so `12` and `'012'` differ under strict comparison. A key cannot change type category.
+
 ## Configuration files
 
 For `check` and `query`, commit a `sameout.toml` to share your policy. For a personal default, set `SAMEOUT_CONFIG` to a TOML file. The CLI uses the first available file in this order.
@@ -41,7 +59,7 @@ For `check` and `query`, commit a `sameout.toml` to share your policy. For a per
 2. `sameout.toml` in the working directory, then the Git root for `check`
 3. The file named by `SAMEOUT_CONFIG`
 
-Files do not merge. Use `--mode strict` or `--mode statistical` to override the selected file for one run. A resolved key always requires equality. Schema mismatches and unverified comparisons still block success.
+Files do not merge. Use `--mode strict` or `--mode statistical` to override the selected file for one run. A resolved key always requires equality. Disallowed schema changes and unverified comparisons still block success.
 
 For example, this project allows statistical equivalence and reports categorical drift without failing the comparison. Omitted statistical checks default to `"error"`. An unknown check or invalid action exits 2.
 
