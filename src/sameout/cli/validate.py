@@ -13,6 +13,7 @@ from sameout.cli.options import (
     DbtListOptions,
     DbtResolveOptions,
     FuzzOptions,
+    InitOptions,
     QueryOptions,
     SqlOptions,
 )
@@ -24,6 +25,7 @@ _MODELS: dict[str, type[BaseModel]] = {
     "query": QueryOptions,
     "sql": SqlOptions,
     "fuzz": FuzzOptions,
+    "init": InitOptions,
     "dbt.list": DbtListOptions,
     "dbt.resolve": DbtResolveOptions,
 }

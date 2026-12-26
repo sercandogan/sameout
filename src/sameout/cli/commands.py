@@ -10,6 +10,7 @@ from sameout.cli.options import (
     DbtListOptions,
     DbtResolveOptions,
     FuzzOptions,
+    InitOptions,
     QueryOptions,
     SqlOptions,
 )
@@ -30,7 +31,7 @@ from sameout.cli.resolve import (
 )
 from sameout.common.canonical import dumps
 from sameout.common.errors import UnverifiedError, UsageError
-from sameout.config.settings import Config
+from sameout.config.settings import DEFAULT_CONFIG_NAME, Config, starter_toml
 from sameout.dbt.resolve import emit_warnings, load_dbt_schema, resolve_model_sql, rewrite_sql_for_fuzz, select_models
 from sameout.engine.check import check_equivalence
 from sameout.engine.models import EXIT_OK, CheckResult
@@ -99,7 +100,13 @@ def cmd_check(options: CheckOptions) -> int:
             results.append((change.path, result))
     finally:
         adapter.close()
-    return emit_results(results, options.format, analysis=options.command == "diff")
+    return emit_results(
+        results,
+        options.format,
+        analysis=options.command == "diff",
+        cfg=cfg,
+        verbose=options.verbose,
+    )
 
 
 def cmd_query(options: QueryOptions) -> int:
@@ -125,7 +132,7 @@ def cmd_query(options: QueryOptions) -> int:
         result = check_equivalence(old_sql, new_sql, adapter, cfg)
     finally:
         adapter.close()
-    return emit_results([("query", result)], options.format)
+    return emit_results([("query", result)], options.format, cfg=cfg, verbose=options.verbose)
 
 
 def cmd_fuzz(options: FuzzOptions) -> int:
@@ -181,6 +188,16 @@ def cmd_sql(options: SqlOptions) -> int:
         for path, old_sql, new_sql in pairs
     ]
     sys.stdout.write("\n".join(chunks))
+    return EXIT_OK
+
+
+def cmd_init(options: InitOptions) -> int:
+    target = Path(DEFAULT_CONFIG_NAME)
+    if target.is_file() and not options.force:
+        raise UsageError(f"{DEFAULT_CONFIG_NAME} already exists; pass --force to overwrite")
+    dbt = (Path.cwd() / "dbt_project.yml").is_file()
+    target.write_text(starter_toml(dbt=dbt), encoding="utf-8")
+    sys.stdout.write(f"wrote {target}\n")
     return EXIT_OK
 
 

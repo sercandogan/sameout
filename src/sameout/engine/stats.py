@@ -208,10 +208,19 @@ def tost_mean_rel_equivalence(
         "rel_tol": rel_tol,
     }
     finite_n = min(n_old, n_new)
+    ref = max(abs(mean_old), abs(mean_new), 1e-12)
+    delta = rel_tol * ref
     if finite_n < min_rows:
+        meta["delta"] = delta
+        if abs(mean_new - mean_old) <= delta:
+            meta["reason"] = "min_rows_observed_within_margin"
+            return "equivalent", meta
         meta["reason"] = "min_rows"
         return "inconclusive", meta
     if std_old is None or std_new is None:
+        if abs(mean_new - mean_old) <= delta:
+            meta["reason"] = "constant_or_missing_std"
+            return "equivalent", meta
         meta["reason"] = "missing_std"
         return "inconclusive", meta
     var_old = float(std_old) ** 2
@@ -261,7 +270,13 @@ def tost_sum_rel_equivalence(
     min_rows: int,
 ) -> tuple[EquivalenceStatus, dict[str, Any]]:
     if n_old < min_rows or n_new < min_rows:
-        return "inconclusive", {"reason": "min_rows", "sum_old": sum_old, "sum_new": sum_new}
+        ref = max(abs(sum_old), abs(sum_new), 1e-12)
+        delta = rel_tol * ref
+        meta = {"reason": "min_rows", "sum_old": sum_old, "sum_new": sum_new, "delta": delta}
+        if abs(sum_new - sum_old) <= delta:
+            meta["reason"] = "min_rows_observed_within_margin"
+            return "equivalent", meta
+        return "inconclusive", meta
     if std_old is None or std_new is None:
         return "inconclusive", {"reason": "missing_std", "sum_old": sum_old, "sum_new": sum_new}
     mean_old = sum_old / max(n_old, 1)

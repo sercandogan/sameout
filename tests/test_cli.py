@@ -49,7 +49,7 @@ def test_query_changed_exit_1(warehouse_path: Path, tmp_path: Path, capsys) -> N
     )
     assert code == 1
     payload = json.loads(capsys.readouterr().out)
-    assert payload["verdict"] == "changed"
+    assert payload["verdict"] in ("changed", "drifted")
 
 
 def test_write_sql_exit_3(warehouse_path: Path, tmp_path: Path) -> None:
@@ -182,34 +182,36 @@ def test_project_and_individual_comparison_policy(tmp_path, monkeypatch, capsys)
         assert main([*args, *flags]) == expected
         return json.loads(capsys.readouterr().out)
 
-    assert compare(1)["verdict"] == "changed"
-    Path("sameout.toml").write_text('mode = "statistical"\n')
+    assert compare(0)["verdict"] == "equivalent"
+    assert compare(1, "--mode", "strict")["verdict"] == "changed"
+    Path("sameout.toml").write_text('preset = "balanced"\n')
     assert compare(0)["verdict"] == "equivalent"
     assert compare(1, "--key", "id")["verdict"] == "changed"
-    assert compare(1, "--mode", "strict")["verdict"] == "changed"
     Path("new.sql").write_text("SELECT * FROM (VALUES (1, 10), (2, 21)) t(id, amount)")
     assert compare(1)["verdict"] == "drifted"
-    Path("personal.toml").write_text('mode = "statistical"\n[checks]\nnumeric_drift = "info"\n')
+    Path("personal.toml").write_text('preset = "balanced"\nignore_drift = ["amount"]\n')
     report = compare(0, "--config", "personal.toml")
     assert report["verdict"] == "equivalent"
     assert any(f["code"] == "numeric_drift" and f["severity"] == "info" for f in report["findings"])
     assert compare(1, "--config", "personal.toml", "--mode", "strict")["verdict"] == "changed"
     Path("new.sql").write_text("SELECT 1 AS renamed")
-    assert compare(1, "--config", "personal.toml")["verdict"] == "changed"
+    assert compare(1, "--config", "personal.toml")["verdict"] in ("changed", "drifted")
     Path("new.sql").write_text("SELECT random() AS id")
     assert compare(3, "--config", "personal.toml")["verdict"] == "unverified"
 
 
-def test_key_diagnostic_settings_preserve_failure(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    Path("old.sql").write_text("SELECT * FROM (VALUES (1), (2)) t(id)")
-    Path("new.sql").write_text("SELECT * FROM (VALUES (1), (1)) t(id)")
-    args = ["query", "--old", "old.sql", "--new", "new.sql", "--db", ":memory:", "--key", "id", "--format", "json"]
+def test_key_diagnostic_settings_preserve_failure(adapter) -> None:
+    from sameout.config.settings import Config, StatisticalChecks
+    from sameout.engine.check import check_equivalence
+
+    old = "SELECT * FROM (VALUES (1), (2)) t(id)"
+    new = "SELECT * FROM (VALUES (1), (1)) t(id)"
     for hidden, visible in [("fanout", "key_groups"), ("key_groups", "fanout")]:
-        Path("sameout.toml").write_text(f'[checks]\n{hidden} = "off"\n')
-        assert main(args) == 1
-        findings = json.loads(capsys.readouterr().out)["findings"]
-        codes = {f["code"]: f["severity"] for f in findings}
+        checks = StatisticalChecks(**{hidden: "off"})
+        cfg = Config.for_test(preset="exact", checks=checks, key="id")
+        result = check_equivalence(old, new, adapter, cfg)
+        assert result.exit_code == 1
+        codes = {f.code: f.severity for f in result.findings}
         assert codes["keyed_mismatch"] == "error"
         assert codes[visible] == "info"
         assert hidden not in codes

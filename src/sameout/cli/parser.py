@@ -75,6 +75,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_dbt_args(fuzz)
 
+    init = sub.add_parser("init", help="Write a starter sameout.toml")
+    init.add_argument("--force", action="store_true", help="Overwrite an existing sameout.toml")
+
     dbt = sub.add_parser("dbt", help="Inspect or resolve dbt models")
     dbt_sub = dbt.add_subparsers(dest="dbt_command")
     dbt_list = dbt_sub.add_parser("list", help="List dbt model SQL files")
@@ -111,14 +114,15 @@ def _add_key_arg(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool) -> None:
+    parser.add_argument("-v", "--verbose", action="store_true", help="Show PSI, KS, and other raw statistics")
     parser.add_argument(
-        "--mode", choices=("strict", "statistical"), help="Override the unkeyed comparison mode"
+        "--mode", choices=("strict", "statistical"), help='Shorthand: strict → preset "exact", statistical → "balanced"'
     )
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     parser.epilog = """Reading the results
-  Strict mode and keyed checks require matching normalized rows.
-  Only unkeyed statistical mode can pass different rows. In [checks],
-  "error" blocks a pass and "info" reports a difference.
+  Default output is plain English. Use -v / --verbose or --format json for PSI, KS, and TOST details.
+  preset "exact" requires matching rows. Other presets prove equivalence within a tolerance (balanced: ±0.5%).
+  With a key, row values per key must match. ignore_drift lists columns where drift is informational only.
 
   row_count          Relative change in the number of rows.
   null_rate          Change in the share of NULL values.

@@ -225,7 +225,10 @@ def enrich_equivalence_columns(
 
 
 def equivalence_blockers(
-    columns: list[ColumnReport], cfg: Config
+    columns: list[ColumnReport],
+    cfg: Config,
+    *,
+    rows: RowMetrics | None = None,
 ) -> list[tuple[str, str, str]]:
     """Return (column, aspect, status) tuples that block a statistical pass."""
     contracts = cfg.column_contracts()
@@ -233,7 +236,9 @@ def equivalence_blockers(
     blockers: list[tuple[str, str, str]] = []
     for column in columns:
         contract = contracts.get(column.name)
-        if contract and contract.ignore:
+        if contract and (contract.ignore or contract.action == "info"):
+            continue
+        if cfg.is_ignore_drift(column.name):
             continue
         if not is_numeric_kind(column.kind or ""):
             continue
@@ -251,7 +256,12 @@ def equivalence_blockers(
                 blockers.append((column.name, "mean", "inconclusive"))
             elif column.mean_equiv is None and _profile_shifted(column, cfg.float_decimals):
                 blockers.append((column.name, "mean", "profile"))
-        if sum_tol is not None:
+        skip_sum = (
+            rows is not None
+            and rows.old_n != rows.new_n
+            and cfg.checks.row_count == "info"
+        )
+        if sum_tol is not None and not skip_sum:
             if column.sum_equiv == "drifted":
                 blockers.append((column.name, "sum", "drifted"))
             elif column.sum_equiv == "inconclusive":
@@ -299,7 +309,7 @@ def evaluate(
         add(numeric_drift(column, cfg), actions.numeric_drift, column=column.name)
         add(categorical_drift(column, cfg), actions.categorical_drift, column=column.name)
 
-    blockers = equivalence_blockers(columns, cfg)
+    blockers = equivalence_blockers(columns, cfg, rows=rows)
     inconclusive = [b for b in blockers if b[2] == "inconclusive"]
     drifted_equiv = [b for b in blockers if b[2] in {"drifted", "profile"}]
 

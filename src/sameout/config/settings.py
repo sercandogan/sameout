@@ -13,6 +13,7 @@ from sameout.adapters.snowflake import SnowflakeSettings
 from sameout.common.errors import UsageError
 from sameout.common.keys import Key
 from sameout.common.model import FrozenModel
+from sameout.config.presets import PRESET_TOLERANCE, Preset, tolerance_label
 
 DEFAULT_CONFIG_NAME = "sameout.toml"
 
@@ -21,22 +22,7 @@ CheckAction = Literal["error", "info"]
 OnInconclusive = Literal["error", "warn", "strict"]
 FdrMode = Literal["bh", "none"]
 
-_LEGACY_MARGIN_KEYS = (
-    "row_count_pct",
-    "psi",
-    "null_rate_delta",
-    "nonfinite_rate_delta",
-    "numeric_psi",
-    "categorical_psi",
-    "js",
-    "float_decimals",
-    "topk",
-    "mean_rel_tol",
-    "sum_rel_tol",
-    "psi_max",
-    "ks_max",
-    "js_max",
-)
+_FORBIDDEN_TOML_SECTIONS = frozenset({"execution", "schema", "stats", "checks", "sameout"})
 
 
 class DbtSettings(FrozenModel):
@@ -98,27 +84,21 @@ class StatsMargins(FrozenModel):
     sum_rel_tol: float | None = Field(default=None, gt=0)
     null_rate_delta: float = 0.0
     nonfinite_rate_delta: float | None = Field(default=None, ge=0, le=1)
-    psi_max: float = Field(default=0.1, ge=0, alias="psi")
+    psi_max: float = Field(default=0.1, ge=0)
     ks_max: float | None = Field(default=None, ge=0)
-    js_max: float = Field(default=0.1, ge=0, alias="js")
+    js_max: float = Field(default=0.1, ge=0)
     float_decimals: int = 6
     topk: int = 20
-
-    # Legacy separate PSI caps; folded into psi_max when set explicitly.
     numeric_psi: float | None = Field(default=None, ge=0)
     categorical_psi: float | None = Field(default=None, ge=0)
 
     @property
     def numeric_psi_limit(self) -> float:
-        if self.numeric_psi is not None:
-            return self.numeric_psi
-        return self.psi_max
+        return self.numeric_psi if self.numeric_psi is not None else self.psi_max
 
     @property
     def categorical_psi_limit(self) -> float:
-        if self.categorical_psi is not None:
-            return self.categorical_psi
-        return self.psi_max
+        return self.categorical_psi if self.categorical_psi is not None else self.psi_max
 
 
 class StatsSettings(FrozenModel):
@@ -135,14 +115,6 @@ class StatsSettings(FrozenModel):
         return 1.0 - self.confidence
 
 
-class ExecutionSettings(FrozenModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    timeout_s: float = Field(default=30.0, gt=0)
-    allow_nondeterministic: bool = False
-    sample: float | None = Field(default=None, gt=0, le=100)
-
-
 class ColumnStatContract(FrozenModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -156,43 +128,59 @@ class ColumnStatContract(FrozenModel):
     js_max: float | None = Field(default=None, ge=0)
 
 
+class ColumnOverride(FrozenModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    tolerance: float | None = Field(default=None, gt=0)
+    ignore: bool = False
+    ignore_drift: bool = False
+
+
 class ModelOverride(FrozenModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    mode: ComparisonMode | None = None
+    preset: Preset | None = None
+    tolerance: float | None = Field(default=None, gt=0)
     key: Key | None = None
     exclude_columns: list[str] | None = None
+    ignore_drift: list[str] | None = None
     where: str | None = None
     sample: float | None = Field(default=None, gt=0, le=100)
     timeout_s: float | None = Field(default=None, gt=0)
-    schema_policy: SchemaPolicy | None = Field(default=None, alias="schema")
-    stats: StatsSettings | None = None
-    checks: StatisticalChecks | None = None
-    columns: dict[str, ColumnStatContract] = Field(default_factory=dict)
+    columns: dict[str, ColumnOverride] = Field(default_factory=dict)
 
     @field_validator("key", mode="before")
     @classmethod
     def empty_key_as_none(cls, value: Any) -> Any:
         return None if value == "" else value
 
+
 class Config(FrozenModel):
+    """User-facing config; engine knobs are derived from preset + tolerance."""
+
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
-    mode: ComparisonMode = "strict"
+    preset: Preset = "balanced"
+    tolerance: float | None = Field(default=None, gt=0)
     key: Key | None = None
     require_key: bool = True
     exclude_columns: list[str] = Field(default_factory=list)
+    ignore_drift: list[str] = Field(default_factory=list)
     where: str | None = None
     sample: float | None = Field(default=None, gt=0, le=100)
-    timeout_s: float | None = Field(default=None, gt=0)
-
-    execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
-    schema_policy: SchemaPolicy = Field(default_factory=SchemaPolicy, alias="schema")
-    stats: StatsSettings = Field(default_factory=StatsSettings)
-    checks: StatisticalChecks = Field(default_factory=StatisticalChecks)
+    timeout_s: float = Field(default=30.0, gt=0)
+    allow_nondeterministic: bool = False
     models: dict[str, ModelOverride] = Field(default_factory=dict)
     snowflake: SnowflakeSettings = Field(default_factory=SnowflakeSettings)
     dbt: DbtSettings = Field(default_factory=DbtSettings)
+
+    _mode: ComparisonMode = PrivateAttr(default="statistical")
+    _stats: StatsSettings = PrivateAttr()
+    _checks: StatisticalChecks = PrivateAttr()
+    _schema_policy: SchemaPolicy = PrivateAttr()
+    _column_contracts: dict[str, ColumnStatContract] = PrivateAttr(default_factory=dict)
+    _ignore_drift_columns: set[str] = PrivateAttr(default_factory=set)
+    _display_tolerance: float | None = PrivateAttr(default=None)
 
     @field_validator("key", mode="before")
     @classmethod
@@ -201,44 +189,102 @@ class Config(FrozenModel):
 
     @model_validator(mode="before")
     @classmethod
-    def lift_legacy_constructor_fields(cls, data: Any) -> Any:
-        """Accept flat kwargs in tests (row_count_pct=...) by nesting them under stats.margins."""
+    def lift_legacy_mode(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        margin_updates: dict[str, Any] = {}
-        for key in _LEGACY_MARGIN_KEYS:
-            if key in data:
-                margin_updates[key] = data.pop(key)
-        if "alpha" in data:
-            confidence = 1.0 - float(data.pop("alpha"))
-            stats = dict(data.get("stats") or {})
-            stats.setdefault("confidence", confidence)
-            data["stats"] = stats
-        if "schema_policy" in data:
-            data["schema"] = data.pop("schema_policy")
-        if "allow_nondeterministic" in data:
-            execution = dict(data.get("execution") or {})
-            execution["allow_nondeterministic"] = data.pop("allow_nondeterministic")
-            data["execution"] = execution
-        if margin_updates:
-            stats = dict(data.get("stats") or {})
-            margins = dict(stats.get("margins") or {})
-            margins.update(margin_updates)
-            stats["margins"] = margins
-            data["stats"] = stats
+        if "mode" in data and "preset" not in data:
+            data = dict(data)
+            data["preset"] = "exact" if data.pop("mode") == "strict" else "balanced"
         return data
 
+    @model_validator(mode="after")
+    def expand_preset(self) -> Config:
+        self._apply_engine(self.preset, self.tolerance, list(self.ignore_drift), {})
+        return self
+
+    def _apply_engine(
+        self,
+        preset: Preset,
+        tolerance: float | None,
+        ignore_drift: list[str],
+        columns: dict[str, ColumnOverride],
+    ) -> None:
+        rel = tolerance if tolerance is not None else PRESET_TOLERANCE[preset]
+        mode: ComparisonMode = "strict" if preset == "exact" or rel is None else "statistical"
+        if rel is None and tolerance is not None:
+            rel = tolerance
+            mode = "statistical"
+        psi_cap = min(0.25, rel * 8) if rel else 0.05
+        ks_cap = min(0.35, rel * 12) if rel else 0.15
+        js_cap = min(0.25, rel * 6) if rel else 0.05
+        margins = StatsMargins(
+            row_count_pct=0.0 if rel is None else rel,
+            mean_rel_tol=rel,
+            sum_rel_tol=rel,
+            null_rate_delta=0.0 if rel is None else rel,
+            nonfinite_rate_delta=rel,
+            psi_max=psi_cap,
+            ks_max=ks_cap,
+            js_max=js_cap,
+        )
+        stats = StatsSettings(margins=margins)
+        checks = StatisticalChecks()
+        contracts: dict[str, ColumnStatContract] = {}
+        ignore_set = set(ignore_drift)
+        for col, override in columns.items():
+            if override.ignore_drift:
+                ignore_set.add(col)
+            col_tol = override.tolerance if override.tolerance is not None else rel
+            action: CheckAction | None = "info" if override.ignore_drift else None
+            contracts[col] = ColumnStatContract(
+                ignore=override.ignore,
+                action=action,
+                mean_rel_tol=col_tol,
+                sum_rel_tol=col_tol,
+            )
+        for col in ignore_set:
+            if col not in contracts:
+                contracts[col] = ColumnStatContract(action="info")
+            elif contracts[col].action is None:
+                contracts[col] = contracts[col].model_copy(update={"action": "info"})
+        object.__setattr__(self, "_mode", mode)
+        object.__setattr__(self, "_stats", stats)
+        object.__setattr__(self, "_checks", checks)
+        object.__setattr__(self, "_schema_policy", SchemaPolicy())
+        object.__setattr__(self, "_column_contracts", contracts)
+        object.__setattr__(self, "_ignore_drift_columns", ignore_set)
+        object.__setattr__(self, "_display_tolerance", rel)
+
     @property
-    def allow_nondeterministic(self) -> bool:
-        return self.execution.allow_nondeterministic
+    def mode(self) -> ComparisonMode:
+        return self._mode
+
+    @property
+    def schema_policy(self) -> SchemaPolicy:
+        return self._schema_policy
+
+    @property
+    def stats(self) -> StatsSettings:
+        return self._stats
+
+    @property
+    def checks(self) -> StatisticalChecks:
+        return self._checks
+
+    @property
+    def display_tolerance(self) -> float | None:
+        return self._display_tolerance
+
+    def tolerance_phrase(self) -> str:
+        return tolerance_label(self._display_tolerance)
 
     @property
     def effective_timeout_s(self) -> float:
-        return self.timeout_s if self.timeout_s is not None else self.execution.timeout_s
+        return self.timeout_s
 
     @property
     def effective_sample(self) -> float | None:
-        return self.sample if self.sample is not None else self.execution.sample
+        return self.sample
 
     @property
     def float_decimals(self) -> int:
@@ -280,10 +326,11 @@ class Config(FrozenModel):
     def alpha(self) -> float:
         return self.stats.alpha
 
-    _column_contracts: dict[str, ColumnStatContract] = PrivateAttr(default_factory=dict)
-
     def column_contracts(self) -> dict[str, ColumnStatContract]:
         return self._column_contracts
+
+    def is_ignore_drift(self, column: str) -> bool:
+        return column in self._ignore_drift_columns
 
     def for_model(
         self,
@@ -291,35 +338,39 @@ class Config(FrozenModel):
         *,
         key: Key | None = None,
         mode: ComparisonMode | None = None,
+        preset: Preset | None = None,
+        tolerance: float | None = None,
         where: str | None = None,
         sample: float | None = None,
         exclude_columns: list[str] | None = None,
         timeout_s: float | None = None,
     ) -> Config:
-        """Apply model overrides, then CLI overrides."""
         stem = Path(path).stem
         model = self.models.get(stem)
-        base = self.model_copy(deep=True)
-        if model is None:
-            updates: dict[str, Any] = {}
-        else:
-            updates = model.model_dump(exclude_unset=True, exclude={"columns"})
-            if model.schema_policy is not None:
-                updates["schema_policy"] = _merge_schema(self.schema_policy, model.schema_policy)
-            if model.stats is not None:
-                updates["stats"] = _merge_stats(self.stats, model.stats)
-            if model.checks is not None:
-                updates["checks"] = _merge_checks(self.checks, model.checks)
-            if model.columns:
-                merged = base.model_copy(update=updates)
-                object.__setattr__(merged, "_column_contracts", dict(model.columns))
-                return merged
-
+        merged = self.model_copy(deep=True)
+        updates: dict[str, Any] = {}
+        if model is not None:
+            for field in ("preset", "tolerance", "key", "where", "sample", "timeout_s"):
+                val = getattr(model, field)
+                if val is not None:
+                    updates[field] = val
+            if model.exclude_columns is not None:
+                updates["exclude_columns"] = model.exclude_columns
+            if model.ignore_drift is not None:
+                updates["ignore_drift"] = model.ignore_drift
+            if model.key is not None:
+                updates["require_key"] = True
         if key is not None:
             updates["key"] = key
             updates["require_key"] = True
-        if mode is not None:
-            updates["mode"] = mode
+        if preset is not None:
+            updates["preset"] = preset
+        if tolerance is not None:
+            updates["tolerance"] = tolerance
+        if mode == "strict":
+            updates["preset"] = "exact"
+        elif mode == "statistical" and "preset" not in updates:
+            updates.setdefault("preset", "balanced")
         if where is not None:
             updates["where"] = where
         if sample is not None:
@@ -328,13 +379,30 @@ class Config(FrozenModel):
             updates["exclude_columns"] = exclude_columns
         if timeout_s is not None:
             updates["timeout_s"] = timeout_s
-        if "key" in updates:
-            updates["require_key"] = True
-        if not updates:
-            return base
-        merged = base.model_copy(update=updates)
+        if updates:
+            merged = self.model_copy(update=updates)
+        ignore = list(merged.ignore_drift)
+        columns = dict(model.columns) if model else {}
+        if model and model.ignore_drift:
+            ignore.extend(model.ignore_drift)
+        merged._apply_engine(
+            merged.preset,
+            merged.tolerance,
+            ignore,
+            columns,
+        )
         if model and model.columns:
-            object.__setattr__(merged, "_column_contracts", dict(model.columns))
+            contracts = dict(merged._column_contracts)
+            for col, override in model.columns.items():
+                if override.ignore:
+                    contracts[col] = ColumnStatContract(ignore=True)
+                elif override.ignore_drift:
+                    contracts[col] = contracts.get(col, ColumnStatContract()).model_copy(update={"action": "info"})
+                if override.tolerance is not None:
+                    contracts[col] = contracts.get(col, ColumnStatContract()).model_copy(
+                        update={"mean_rel_tol": override.tolerance, "sum_rel_tol": override.tolerance}
+                    )
+            object.__setattr__(merged, "_column_contracts", contracts)
         return merged
 
     def merged(
@@ -348,15 +416,12 @@ class Config(FrozenModel):
         where: str | None = None,
         sample: float | None = None,
         exclude_columns: list[str] | None = None,
+        preset: Preset | None = None,
+        tolerance: float | None = None,
     ) -> Config:
         updates: dict[str, Any] = {}
-        execution = self.execution.model_copy()
-        stats = self.stats.model_copy(deep=True)
-        exec_changed = False
-        stats_changed = False
         if allow_nondeterministic is not None:
-            execution = execution.model_copy(update={"allow_nondeterministic": allow_nondeterministic})
-            exec_changed = True
+            updates["allow_nondeterministic"] = allow_nondeterministic
         if timeout_s is not None:
             updates["timeout_s"] = timeout_s
         if key is not None:
@@ -369,32 +434,104 @@ class Config(FrozenModel):
             updates["sample"] = sample
         if exclude_columns is not None:
             updates["exclude_columns"] = exclude_columns
+        if preset is not None:
+            updates["preset"] = preset
+        if tolerance is not None:
+            updates["tolerance"] = tolerance
+        cfg = self.model_copy(update=updates) if updates else self.model_copy(deep=True)
         if float_decimals is not None:
-            stats = stats.model_copy(
-                update={"margins": stats.margins.model_copy(update={"float_decimals": float_decimals})}
-            )
-            stats_changed = True
-        if exec_changed:
-            updates["execution"] = execution
-        if stats_changed:
-            updates["stats"] = stats
-        return self.model_copy(update=updates) if updates else self
+            margins = cfg.stats.margins.model_copy(update={"float_decimals": float_decimals})
+            object.__setattr__(cfg, "_stats", cfg.stats.model_copy(update={"margins": margins}))
+        cfg._apply_engine(cfg.preset, cfg.tolerance, list(cfg.ignore_drift), {})
+        return cfg
+
+    @classmethod
+    def for_test(cls, **kwargs: Any) -> Config:
+        """Build a config with direct engine overrides (unit tests only)."""
+        mode = kwargs.pop("mode", None)
+        preset: Preset = kwargs.pop("preset", "balanced")
+        if mode == "strict":
+            preset = "exact"
+        elif mode == "statistical":
+            preset = "balanced"
+        fields = set(cls.model_fields)
+        cfg = cls.model_validate({k: v for k, v in kwargs.items() if k in fields} | {"preset": preset})
+        margin_map = {
+            "row_count_pct": kwargs.get("row_count_pct"),
+            "psi_max": kwargs.get("psi"),
+            "js_max": kwargs.get("js"),
+            "numeric_psi": kwargs.get("numeric_psi"),
+            "categorical_psi": kwargs.get("categorical_psi"),
+            "null_rate_delta": kwargs.get("null_rate_delta"),
+            "nonfinite_rate_delta": kwargs.get("nonfinite_rate_delta"),
+            "mean_rel_tol": kwargs.get("mean_rel_tol"),
+            "float_decimals": kwargs.get("float_decimals"),
+        }
+        if kwargs.get("null_rate_delta") is not None and "nonfinite_rate_delta" not in kwargs:
+            margin_map["nonfinite_rate_delta"] = None
+        margin_updates: dict[str, Any] = {}
+        key_map = {
+            "row_count_pct": "row_count_pct",
+            "psi_max": "psi",
+            "js_max": "js",
+            "numeric_psi": "numeric_psi",
+            "categorical_psi": "categorical_psi",
+            "null_rate_delta": "null_rate_delta",
+            "nonfinite_rate_delta": "nonfinite_rate_delta",
+            "mean_rel_tol": "mean_rel_tol",
+            "float_decimals": "float_decimals",
+        }
+        for field, kw in key_map.items():
+            if kw in kwargs:
+                margin_updates[field] = margin_map[field]
+        if "null_rate_delta" in kwargs and "nonfinite_rate_delta" not in kwargs:
+            margin_updates["nonfinite_rate_delta"] = None
+        margins = cfg.stats.margins.model_copy(update=margin_updates)
+        object.__setattr__(cfg, "_stats", cfg.stats.model_copy(update={"margins": margins}))
+        if "checks" in kwargs and isinstance(kwargs["checks"], StatisticalChecks):
+            object.__setattr__(cfg, "_checks", kwargs["checks"])
+        if kwargs.get("min_rows") is not None:
+            object.__setattr__(cfg, "_stats", cfg.stats.model_copy(update={"min_rows": int(kwargs["min_rows"])}))
+        schema = kwargs.get("schema_policy", kwargs.get("schema"))
+        if isinstance(schema, SchemaPolicy):
+            object.__setattr__(cfg, "_schema_policy", schema)
+        if mode is not None:
+            object.__setattr__(cfg, "_mode", mode)
+        return cfg
 
 
-def _merge_schema(base: SchemaPolicy, override: SchemaPolicy) -> SchemaPolicy:
-    return base.model_copy(update=override.model_dump(exclude_unset=True))
-
-
-def _merge_checks(base: StatisticalChecks, override: StatisticalChecks) -> StatisticalChecks:
-    return base.model_copy(update=override.model_dump(exclude_unset=True))
-
-
-def _merge_stats(base: StatsSettings, override: StatsSettings) -> StatsSettings:
-    updates = override.model_dump(exclude_unset=True, exclude={"margins"})
-    margins = base.margins.model_copy()
-    if override.margins is not None:
-        margins = margins.model_copy(update=override.margins.model_dump(exclude_unset=True))
-    return base.model_copy(update={**updates, "margins": margins})
+def starter_toml(*, dbt: bool) -> str:
+    lines = [
+        '# sameout — SQL result equivalence (defaults to preset = "balanced", ±0.5%)',
+        'preset = "balanced"',
+        "",
+        "# Optional: pin a natural key for row-level checks",
+        '# key = "order_id"',
+        "",
+        "# Optional: per-model overrides",
+        "# [models.fct_orders]",
+        '# preset = "tight"',
+        '# key = "order_id"',
+        '# where = "status = \'paid\'"',
+        '# sample = 10',
+        '# ignore_drift = ["legacy_status"]',
+        "",
+        "# [models.fct_orders.columns.amount]",
+        "# tolerance = 0.001",
+        "# ignore_drift = true",
+        "",
+    ]
+    if dbt:
+        lines.extend(
+            [
+                "[dbt]",
+                '# profile = "sameout"',
+                '# target = "dev"',
+                "",
+            ]
+        )
+    lines.append("# Connection details: use profiles.yml or [snowflake] (see docs).")
+    return "\n".join(lines) + "\n"
 
 
 def load_config(path: str | Path | None = None, *, search_from: Path | None = None) -> Config:
@@ -412,11 +549,13 @@ def load_config(path: str | Path | None = None, *, search_from: Path | None = No
         raise UsageError(f"invalid TOML in {cfg_path}: {exc}") from exc
     if not isinstance(data, dict):
         raise UsageError(f"invalid config in {cfg_path}")
-    if "sameout" in data:
-        raise UsageError(
-            "sameout.toml must use a root-level layout; remove the [sameout] table "
-            "and move its keys to the file root"
-        )
+    for section in _FORBIDDEN_TOML_SECTIONS:
+        if section in data:
+            if section == "sameout":
+                msg = "remove the [sameout] table and use root-level keys"
+            else:
+                msg = f'remove [{section}] and use preset = "exact"|"tight"|"balanced"|"loose" instead'
+            raise UsageError(f"sameout.toml uses deprecated [{section}]; {msg}")
     payload = _normalize_toml_root(data)
     try:
         return Config.model_validate(payload)
@@ -425,58 +564,13 @@ def load_config(path: str | Path | None = None, *, search_from: Path | None = No
 
 
 def _normalize_toml_root(data: dict[str, Any]) -> dict[str, Any]:
-    snowflake_section = data.get("snowflake", {})
-    if snowflake_section is None:
-        snowflake_section = {}
+    snowflake_section = data.get("snowflake") or {}
+    dbt_section = data.get("dbt") or {}
     if not isinstance(snowflake_section, dict):
         raise UsageError("config [snowflake] must be a table")
-    dbt_section = data.get("dbt", {})
-    if dbt_section is None:
-        dbt_section = {}
     if not isinstance(dbt_section, dict):
         raise UsageError("config [dbt] must be a table")
-
-    reserved = {
-        "execution",
-        "schema",
-        "stats",
-        "checks",
-        "models",
-        "snowflake",
-        "dbt",
-    }
-    payload: dict[str, Any] = {}
-    margins: dict[str, Any] = {}
-    stats: dict[str, Any] = dict(data.get("stats") or {})
-    execution: dict[str, Any] = dict(data.get("execution") or {})
-
-    for key, value in data.items():
-        if key in reserved:
-            continue
-        if key in _LEGACY_MARGIN_KEYS:
-            margins[key] = value
-            continue
-        if key == "allow_nondeterministic":
-            execution["allow_nondeterministic"] = value
-            continue
-        if key == "timeout_s":
-            execution.setdefault("timeout_s", value)
-            payload["timeout_s"] = value
-            continue
-        payload[key] = value
-
-    if margins:
-        merged_margins = dict(stats.get("margins") or {})
-        merged_margins.update(margins)
-        stats["margins"] = merged_margins
-    if stats:
-        payload["stats"] = stats
-    if execution:
-        payload["execution"] = execution
-    if "schema" in data:
-        payload["schema"] = data["schema"]
-    if "checks" in data:
-        payload["checks"] = data["checks"]
+    payload = {k: v for k, v in data.items() if k not in {"models", "snowflake", "dbt"}}
     if "models" in data:
         payload["models"] = _normalize_models_table(data["models"])
     payload["snowflake"] = snowflake_section
@@ -492,21 +586,8 @@ def _normalize_models_table(models: Any) -> dict[str, Any]:
         if not isinstance(model, dict):
             raise UsageError(f"config [models.{name}] must be a table")
         entry = dict(model)
-        margins: dict[str, Any] = {}
-        for key in _LEGACY_MARGIN_KEYS:
-            if key in entry:
-                margins[key] = entry.pop(key)
-        if margins:
-            stats = dict(entry.get("stats") or {})
-            merged_margins = dict(stats.get("margins") or {})
-            merged_margins.update(margins)
-            stats["margins"] = merged_margins
-            entry["stats"] = stats
         if "columns" in entry and isinstance(entry["columns"], dict):
-            entry["columns"] = {
-                col: contract if isinstance(contract, dict) else contract
-                for col, contract in entry["columns"].items()
-            }
+            entry["columns"] = dict(entry["columns"])
         out[name] = entry
     return out
 

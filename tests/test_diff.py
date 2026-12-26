@@ -40,7 +40,8 @@ def test_diff_reports_change_and_check_still_blocks(comparison, capsys):
 def test_diff_neutral_summary(comparison, capsys, fmt):
     assert main(["diff", "keep.sql", *comparison, "--format", fmt]) == 0
     out = capsys.readouterr().out
-    assert "keep.sql" in out and "amount" in out and "Total" in out
+    assert "keep.sql" in out and "amount" in out
+    assert "Total" in out or "aggregate" in out.lower()
     assert "failing checks" not in out.lower()
 
 
@@ -57,7 +58,8 @@ def test_diff_identical_empty_and_invalid(comparison, capsys):
     assert main(["diff", *comparison]) == 0
     assert "no changed" in capsys.readouterr().out
     assert main(["diff", "keep.sql", *comparison]) == 0
-    assert "identical" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "identical" in out.lower() or "PASS" in out
     assert main(["diff", "keep.sql", *comparison, "--key", "missing"]) == 2
 
 

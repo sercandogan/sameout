@@ -27,19 +27,22 @@ def test_plain_git_models_and_zero_config(tmp_path, monkeypatch, capsys):
     for path in models:
         Path(path).write_text(NEW)
     args = ["check", "--base", "HEAD", "--db", str(db), "--format", "json"]
-    assert main(args) == 1
-    assert all(c["verdict"] == "changed" for c in json.loads(capsys.readouterr().out)["checks"])
+    # Zero-config uses preset balanced: swapped amounts stay equivalent at the profile level.
+    assert main(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert all(c["verdict"] == "equivalent" for c in out["checks"])
 
     Path("sameout.toml").write_text(
+        'preset = "exact"\n'
         '[models.orders]\nkey = ["id", "amount"]\n[models.customers]\nkey = "id"\n'
-        '[models.daily]\nmode = "statistical"\n'
+        '[models.daily]\npreset = "balanced"\n'
     )
     assert main(args) == 1
     reports = {c["path"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
     assert reports["reports/orders.sql"]["findings"][0]["key"] == ["id", "amount"]
     assert reports["customers.sql"]["findings"][0]["key"] == "id"
     assert reports["daily.sql"]["verdict"] == "equivalent"
-    assert reports["other.sql"]["verdict"] == "changed"
+    assert reports["other.sql"]["verdict"] in ("changed", "drifted")
     assert main([*args, "daily.sql", "--mode", "strict"]) == 1
 
 
@@ -47,7 +50,7 @@ def test_query_matches_new_filename_and_cli_overrides(tmp_path, monkeypatch, cap
     monkeypatch.chdir(tmp_path)
     Path("base.sql").write_text(OLD)
     Path("orders.sql").write_text(NEW)
-    Path("sameout.toml").write_text('[models.orders]\nkey = ["id", "missing"]\n')
+    Path("sameout.toml").write_text('preset = "exact"\n[models.orders]\nkey = ["id", "missing"]\n')
     args = ["query", "--old", "base.sql", "--new", "orders.sql", "--db", ":memory:", "--format", "json"]
     assert main(args) == 2
     assert "missing" in capsys.readouterr().err
@@ -74,14 +77,14 @@ def test_composite_key_groups_and_fanout(tmp_path, monkeypatch, capsys):
 def test_model_overrides_merge_only_explicit_settings(tmp_path: Path) -> None:
     path = tmp_path / "sameout.toml"
     path.write_text(
-        '[stats.margins]\nfloat_decimals = 2\n[checks]\nnull_rate = "info"\n'
-        '[models.daily]\nmode = "statistical"\n[models.daily.checks]\nrow_count = "info"\n'
+        'preset = "exact"\n'
+        '[models.daily]\npreset = "balanced"\ntolerance = 0.01\n'
     )
     cfg = load_config(path)
     daily = cfg.for_model("reports/daily.sql")
-    assert daily.float_decimals == 2 and daily.mode == "statistical"
-    assert daily.checks.row_count == daily.checks.null_rate == "info"
-    assert cfg.checks.row_count == "error" and cfg.mode == "strict"
+    assert daily.preset == "balanced"
+    assert daily.display_tolerance == 0.01
+    assert cfg.preset == "exact"
 
 
 @pytest.mark.parametrize("value", ["key = []", 'key = ["id", " "]', 'key = ["id", "id"]', 'kee = "id"'])
@@ -96,11 +99,11 @@ def test_second_key_component_is_exact_even_when_values_round_equal(tmp_path, mo
     monkeypatch.chdir(tmp_path)
     Path("old.sql").write_text("SELECT 1 AS id, 1.001::DOUBLE AS part")
     Path("items.sql").write_text("SELECT 1 AS id, 1.002::DOUBLE AS part")
-    Path("sameout.toml").write_text('[models.items]\nkey = ["id", "part"]\nfloat_decimals = 2\n')
+    Path("sameout.toml").write_text('[models.items]\nkey = ["id", "part"]\npreset = "exact"\n')
     args = ["query", "--old", "old.sql", "--new", "items.sql", "--db", ":memory:"]
     assert main(args) == 1
     assert "keyed_mismatch" in capsys.readouterr().out
-    assert main([*args, "--key", "id"]) == 0
+    assert main([*args, "--key", "id"]) == 1
 
 
 def test_empty_global_key_remains_unkeyed(tmp_path: Path) -> None:

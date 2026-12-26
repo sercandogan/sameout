@@ -17,7 +17,7 @@ def test_corpus_catch_rate_and_no_false_alarms(adapter: DuckDBAdapter) -> None:
     misses: list[str] = []
     false_alarms: list[str] = []
     for case in CASES:
-        cfg = Config(key=case.get("key"))
+        cfg = Config.for_test(preset="exact", key=case.get("key"))
         result = check_equivalence(case["old"], case["new"], adapter, cfg)
         expect = case["expect"]
         if case["kind"] == "equivalent":

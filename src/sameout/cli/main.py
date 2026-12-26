@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from sameout.cli.commands import cmd_check, cmd_dbt, cmd_fuzz, cmd_query, cmd_sql
+from sameout.cli.commands import cmd_check, cmd_dbt, cmd_fuzz, cmd_init, cmd_query, cmd_sql
 from sameout.cli.options import (
     CheckOptions,
     DbtListOptions,
     DbtResolveOptions,
     FuzzOptions,
+    InitOptions,
     QueryOptions,
     SqlOptions,
 )
@@ -38,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_sql(options)
         if isinstance(options, FuzzOptions):
             return cmd_fuzz(options)
+        if isinstance(options, InitOptions):
+            return cmd_init(options)
         if isinstance(options, (DbtListOptions, DbtResolveOptions)):
             return cmd_dbt(options)
         parser.print_help()

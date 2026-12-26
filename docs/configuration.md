@@ -1,133 +1,59 @@
 # Configuration
 
-**No sameout configuration is required.** In a dbt project with a working profile, run `sameout check --base origin/main`. For plain SQL, supply the database, for example `sameout check --base HEAD --db warehouse.duckdb`. Both default to strict comparison without a key.
+**No configuration is required.** `sameout check` defaults to the **balanced** preset (±0.5% statistical equivalence). Use `sameout init` to write a short starter `sameout.toml`, or `preset = "exact"` when you need strict row equality.
 
 ## Canonical layout
 
-Commit a root-level `sameout.toml` (there is no `[sameout]` wrapper). Pydantic validation uses `extra = "forbid"`, so typos fail at load time. Settings are grouped by concern:
+Commit a root-level `sameout.toml` (no `[sameout]` wrapper). Validation uses `extra = "forbid"`, so typos fail at load time with a clear error.
 
-| Section | Purpose |
-| --- | --- |
-| Top-level / `[models.<name>]` | `mode`, `key`, `require_key`, `exclude_columns`, `where`, `sample`, `timeout_s` |
-| `[execution]` | `timeout_s`, `allow_nondeterministic`, default `sample` |
-| `[schema]` | Column add/remove/type/order policy |
-| `[stats]` | `confidence` (default 0.95), `fdr` (`bh` or `none`), `min_rows`, `on_inconclusive` |
-| `[stats.margins]` | `row_count_pct`, `mean_rel_tol`, `sum_rel_tol`, `null_rate_delta`, `psi_max`, `ks_max`, `js_max`, `float_decimals`, `topk` |
-| `[checks]` | Per-check `error` / `info` / `off` |
-| `[models.<name>.columns.<col>]` | Per-column contracts (`ignore`, `action`, tolerances) |
-| `[dbt]` | `project_dir`, manifests, `profile`, `target`, `profiles_dir` |
+| Setting | Where | Purpose |
+| --- | --- | --- |
+| `preset` | root, `[models.<name>]` | `exact` \| `tight` (±0.1%) \| `balanced` (±0.5%, default) \| `loose` (±2%) |
+| `tolerance` | root, models | Optional single relative tolerance override (e.g. `0.001` = ±0.1%) |
+| `key` | root, models | Grain for keyed comparison |
+| `exclude_columns` | root, models | Drop columns from comparison SQL |
+| `ignore_drift` | root, models | Column names where numeric/categorical drift is reported as info |
+| `where`, `sample` | root, models | Pushdown filters (warehouse SQL) |
+| `timeout_s` | root, models | Query timeout |
+| `[dbt]` | root | `project_dir`, `profile`, `target`, `profiles_dir`, manifests, `compile` |
+| `[snowflake]` | root | Snowflake connection fields |
+| `[models.<name>.columns.<col>]` | per column | `tolerance`, `ignore`, or `ignore_drift` only |
 
-In statistical mode, a pass means **proven equivalence** within margins (TOST for `mean_rel_tol` / `sum_rel_tol`, distributional caps with optional Benjamini–Hochberg on KS). Too few rows yields `inconclusive` per `on_inconclusive`. CLI `--where`, `--sample`, and `--exclude-columns` override file config.
+Presets map internally to TOST margins, Benjamini–Hochberg FDR on KS, `min_rows`, distributional caps, `on_inconclusive`, and related engine settings. You do not configure those knobs in TOML.
 
-## Per-model settings
-
-Use the filename without the final `.sql`. Both `models/marts/orders.sql` and `reports/orders.sql` match `[models.orders]`. The match is case-sensitive and independent of dbt. For `query` and `sql --old ... --new ...`, the new filename determines the settings. For Git renames, the new path wins.
+## Example
 
 ```toml
-[models.orders]
+preset = "balanced"
 key = "order_id"
-
-[models.order_items]
-key = ["order_id", "product_id"]
-float_decimals = 2
-
-[models.daily_revenue]
-mode = "statistical"
-
-[models.daily_revenue.checks]
-categorical_drift = "info"
-```
-
-CLI flags override model settings, which override project defaults. Each model inherits unspecified thresholds and individual check actions. Use model keys instead of a global key when models have different grains.
-
-For a composite key, separate columns with commas or repeat `--key`. Quote the list if it includes spaces. These commands are equivalent.
-
-```bash
-sameout check models/order_items.sql --base HEAD --key order_id,product_id
-sameout check models/order_items.sql --base HEAD --key "order_id, product_id"
-sameout check models/order_items.sql --base HEAD --key order_id --key product_id
-```
-
-The warehouse groups by the complete tuple, including NULLs. Each key column matches exactly. Rounding applies to non-key numeric values. JSON findings use a string for one key and an array for a composite key.
-
-## Allow an intentional schema change
-
-By default, any detected schema change fails the check. To add a column to `orders.sql` and still check the existing values, use this policy in `sameout.toml`.
-
-```toml
-[models.orders.schema]
-allow_added_columns = true
-allow_removed_columns = false
-allow_type_changes = false
-allow_reordered_columns = false
-```
-
-Use `[schema]` for project defaults. Models inherit each option separately. All four default to false.
-
-Allowed changes appear in `schema_changes`. sameout compares shared columns by name in the warehouse using the selected comparison mode. A passing result with a schema change is `equivalent`. Values in new or removed columns are unchecked. If no columns remain in common, the check fails.
-
-Order refers to the relative order of shared columns. Type changes refer to changes between type categories, such as integer to string. When allowed, sameout compares those values as warehouse text, so `12` and `'012'` differ under strict comparison. A key cannot change type category.
-
-## Configuration files
-
-For `check` and `query`, commit a `sameout.toml` to share your policy. For a personal default, set `SAMEOUT_CONFIG` to a TOML file. The CLI uses the first available file in this order.
-
-1. An explicit `--config PATH`
-2. `sameout.toml` in the working directory, then the Git root for `check`
-3. The file named by `SAMEOUT_CONFIG`
-
-Files do not merge. Use `--mode strict` or `--mode statistical` to override the selected file for one run. Use `--timeout SECONDS` to override `timeout_s` for one run. `timeout_s` defaults to 30 and must be greater than 0. Raise it for large warehouse scans; a timeout exits 3 as `unverified`. A resolved key always requires equality. Disallowed schema changes and unverified comparisons still block success.
-
-For example, this project allows statistical equivalence and reports categorical drift without failing the comparison. Omitted statistical checks default to `"error"`. An unknown check or invalid action exits 2.
-
-```toml
-mode = "statistical"
-nonfinite_rate_delta = 0.01
-numeric_psi = 0.15
-categorical_psi = 0.20
-
-[checks]
-row_count = "error"
-null_rate = "error"
-nonfinite_rate = "error"
-numeric_drift = "error"
-categorical_drift = "info"
-```
-
-| Check | When it triggers |
-| --- | --- |
-| `row_count` | Relative row count change exceeds `row_count_pct` |
-| `null_rate` | Absolute NULL fraction change exceeds `null_rate_delta` |
-| `nonfinite_rate` | NaN or infinity fraction change exceeds `nonfinite_rate_delta` (defaults to `null_rate_delta`) |
-| `numeric_drift` | Rounded minimum, maximum, or mean changes, or PSI reaches `numeric_psi` (defaults to `psi`) |
-| `categorical_drift` | PSI reaches `categorical_psi` (defaults to `psi`) or Jensen-Shannon divergence reaches `js` |
-
-For keyed comparisons, `fanout` reports increases in duplicate keys or maximum rows per key. `key_groups` reports a change in the number of distinct groups. Both default to `"info"`. Set either to `"off"` under `[checks]` to hide that diagnostic. This never suppresses a keyed mismatch.
-
-The following example uses strict keyed comparison.
-
-```toml
-row_count_pct = 0.0
-psi = 0.1
-null_rate_delta = 0.0
-float_decimals = 6
-allow_nondeterministic = false
-timeout_s = 30
+timeout_s = 120
 
 [models.fct_orders]
-key = "order_id"
+where = "is_deleted = false"
+sample = 10
+ignore_drift = ["updated_at"]
 
-[snowflake]
-account = "xy12345.us-east-1"
-user = "analyst"
-warehouse = "TRANSFORM"
-database = "ANALYTICS"
-schema = "PUBLIC"
-role = "ANALYST"
+[models.fct_orders.columns.amount]
+tolerance = 0.001
 
 [dbt]
 project_dir = "."
-manifest = "target/manifest.json"
 ```
 
-[Understand the statistical checks](statistics.md) · [Connect a dbt project](dbt.md)
+## Per-model settings
+
+Use the SQL filename without `.sql`. `reports/orders.sql` matches `[models.orders]`. For `query` / `sql --old … --new …`, the **new** filename selects `[models.<stem>]`. Git renames use the new path.
+
+CLI flags override model settings, which override project defaults: `--key`, `--where`, `--sample`, `--exclude-columns`, `--timeout`, `--mode strict` (→ `preset = "exact"`), `--mode statistical` (→ `balanced` if no preset set), `-v` for raw statistics.
+
+## Configuration files
+
+1. `--config PATH`
+2. `sameout.toml` in the working directory, then the Git root for `check`
+3. `SAMEOUT_CONFIG`
+
+Files do not merge. A resolved key from config or `--key` must exist in the query output (exit 2 if missing).
+
+## Plain output vs verbose
+
+Terminal output summarizes pass/fail in plain language. `--format markdown` does the same in a fenced block. `--verbose` / `--format json` add PSI, KS, Jensen–Shannon, BH-adjusted p-values, and TOST metadata.

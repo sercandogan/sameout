@@ -31,7 +31,7 @@ def check_equivalence(
     *,
     analysis: bool = False,
 ) -> CheckResult:
-    cfg = config or Config()
+    cfg = config or Config(preset="exact")
     dialect = adapter.dialect
     where = cfg.where
     sample = cfg.effective_sample

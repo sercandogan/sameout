@@ -4,14 +4,14 @@ from typing import Any
 
 from sameout.adapters.duckdb import DuckDBAdapter
 from sameout.common.canonical import dumps
-from sameout.config.settings import Config
+from sameout.config.settings import Config, StatisticalChecks
 from sameout.engine.check import check_equivalence
 
 
 def test_identical_and_row_order_invariant(adapter: DuckDBAdapter) -> None:
     old = "SELECT order_id, amount FROM orders"
     new = "SELECT order_id, amount FROM orders ORDER BY amount DESC, order_id DESC"
-    result = check_equivalence(old, new, adapter, Config())
+    result = check_equivalence(old, new, adapter, Config(preset="exact"))
     assert result.verdict == "identical"
     assert result.stages_run == [1]
     assert result.rows["old_n"] == result.rows["new_n"]
@@ -19,27 +19,27 @@ def test_identical_and_row_order_invariant(adapter: DuckDBAdapter) -> None:
 
 def test_empty_tables_identical(adapter: DuckDBAdapter) -> None:
     sql = "SELECT order_id, amount FROM orders WHERE 1 = 0"
-    result = check_equivalence(sql, sql, adapter, Config())
+    result = check_equivalence(sql, sql, adapter, Config(preset="exact"))
     assert result.verdict == "identical"
     assert result.rows["old_n"] == 0
 
 
 def test_nulls_are_checksum_stable(adapter: DuckDBAdapter) -> None:
     sql = "SELECT order_id, status, discount FROM orders"
-    result = check_equivalence(sql, sql, adapter, Config())
+    result = check_equivalence(sql, sql, adapter, Config(preset="exact"))
     assert result.verdict == "identical"
 
 
 def test_write_is_unverified(adapter: DuckDBAdapter) -> None:
-    result = check_equivalence("DELETE FROM orders", "SELECT 1 AS x", adapter, Config())
+    result = check_equivalence("DELETE FROM orders", "SELECT 1 AS x", adapter, Config(preset="exact"))
     assert result.verdict == "unverified"
     assert result.exit_code == 3
 
 
 def test_json_is_byte_identical(adapter: DuckDBAdapter) -> None:
     sql = "SELECT order_id, amount FROM orders WHERE amount > 12"
-    a = dumps(check_equivalence(sql, sql, adapter, Config()).to_dict())
-    b = dumps(check_equivalence(sql, sql, adapter, Config()).to_dict())
+    a = dumps(check_equivalence(sql, sql, adapter, Config(preset="exact")).to_dict())
+    b = dumps(check_equivalence(sql, sql, adapter, Config(preset="exact")).to_dict())
     assert a == b
 
 
@@ -69,8 +69,10 @@ def test_keyed_swap_fails_even_when_profiles_match(adapter: DuckDBAdapter) -> No
 def test_keyed_rounding_and_row_order(adapter: DuckDBAdapter) -> None:
     old = "SELECT * FROM (VALUES (1, 1.231::DOUBLE), (1, NULL), (2, 3.0)) t(id, amount)"
     new = old.replace("1.231", "1.232") + " ORDER BY amount DESC"
-    assert check_equivalence(old, new, adapter, Config(key="id", float_decimals=2)).exit_code == 0
-    assert check_equivalence(old, new, adapter, Config(key="id", float_decimals=3)).exit_code == 1
+    cfg2 = Config.for_test(preset="exact", key="id", float_decimals=2)
+    cfg3 = Config.for_test(preset="exact", key="id", float_decimals=3)
+    assert check_equivalence(old, new, adapter, cfg2).exit_code == 0
+    assert check_equivalence(old, new, adapter, cfg3).exit_code == 1
 
 
 def test_large_integer_drift(adapter: DuckDBAdapter) -> None:
@@ -130,8 +132,8 @@ def test_failed_profile_preserves_keyed_verdict(adapter: DuckDBAdapter) -> None:
 def test_statistical_row_count_can_be_diagnostic(adapter: DuckDBAdapter) -> None:
     old = "SELECT 1 AS x"
     new = "SELECT 1 AS x UNION ALL SELECT 1"
-    assert check_equivalence(old, new, adapter, Config(mode="statistical")).exit_code == 1
-    cfg = Config.model_validate({"mode": "statistical", "checks": {"row_count": "info"}})
+    assert check_equivalence(old, new, adapter, Config.for_test(mode="statistical")).exit_code == 1
+    cfg = Config.for_test(mode="statistical", checks=StatisticalChecks(row_count="info"), min_rows=1)
     result = check_equivalence(old, new, adapter, cfg)
     assert result.verdict == "equivalent"
     assert any(f.code == "row_count" and f.severity == "info" for f in result.findings)
