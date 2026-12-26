@@ -37,6 +37,7 @@ class CompareFlags(DbtFlags):
     config: str | None = None
     format: OutputFormat = "text"
     allow_nondeterministic: bool = False
+    timeout: float | None = Field(default=None, gt=0)
     emit_sql: bool = False
     dialect: DialectName | None = None
 
@@ -63,6 +64,7 @@ class SqlOptions(DbtFlags):
     key: Key | None = None
     config: str | None = None
     allow_nondeterministic: bool = False
+    timeout: float | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
     def require_sql_inputs(self) -> SqlOptions:
@@ -90,6 +92,7 @@ class FuzzOptions(DbtFlags):
     format: FuzzFormat = "text"
     config: str | None = None
     allow_nondeterministic: bool = False
+    timeout: float | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
     def require_sql_inputs(self) -> FuzzOptions:
@@ -107,6 +110,7 @@ class DbtListOptions(DbtFlags):
     dbt_command: Literal["list"]
     config: str | None = None
     allow_nondeterministic: bool = False
+    timeout: float | None = Field(default=None, gt=0)
 
 
 class DbtResolveOptions(DbtFlags):
@@ -115,6 +119,7 @@ class DbtResolveOptions(DbtFlags):
     path: str | None = None
     config: str | None = None
     allow_nondeterministic: bool = False
+    timeout: float | None = Field(default=None, gt=0)
 
 
 CliOptions = (

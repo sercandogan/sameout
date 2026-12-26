@@ -44,6 +44,8 @@ sameout check --base origin/main \
 
 `--base-manifest` compares the PR models with a production/main manifest, the same Slim CI shape dbt itself uses. Git checks never rewrite the working tree.
 
+Large models still run a full warehouse comparison. Raise `timeout_s` in `sameout.toml`, or pass `--timeout`, when a scan needs more than 30 seconds. Size the warehouse for two full evaluations of the model SQL. A timeout exits 3 as `unverified`.
+
 ## `sameout fuzz` from `schema.yml`
 
 ```bash

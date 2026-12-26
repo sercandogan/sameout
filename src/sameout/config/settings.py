@@ -77,7 +77,7 @@ class Config(ModelSettings):
 
     models: dict[str, ModelSettings] = Field(default_factory=dict)
     allow_nondeterministic: bool = False
-    timeout_s: float = 30.0
+    timeout_s: float = Field(default=30.0, gt=0)
     require_key: bool = True
     snowflake: SnowflakeSettings = Field(default_factory=SnowflakeSettings)
     dbt: DbtSettings = Field(default_factory=DbtSettings)
@@ -112,6 +112,7 @@ class Config(ModelSettings):
         allow_nondeterministic: bool | None = None,
         float_decimals: int | None = None,
         require_key: bool | None = None,
+        timeout_s: float | None = None,
     ) -> Config:
         updates: dict[str, Any] = {}
         if key is not None:
@@ -122,6 +123,8 @@ class Config(ModelSettings):
             updates["allow_nondeterministic"] = allow_nondeterministic
         if float_decimals is not None:
             updates["float_decimals"] = float_decimals
+        if timeout_s is not None:
+            updates["timeout_s"] = timeout_s
         return self.model_copy(update=updates) if updates else self
 
 

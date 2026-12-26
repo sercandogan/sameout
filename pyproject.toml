@@ -43,6 +43,8 @@ dev = [
   "ruff>=0.6",
   "mypy>=1.11",
   "cryptography>=42",
+  "pre-commit>=4.0",
+  "commitizen>=4.0",
 ]
 
 [project.scripts]
@@ -83,3 +85,13 @@ plugins = ["pydantic.mypy"]
 init_forbid_extra = true
 init_typed = true
 warn_required_dynamic_aliases = true
+
+[tool.commitizen]
+name = "cz_conventional_commits"
+version = "0.0.1"
+version_files = [
+  "pyproject.toml:version",
+  "src/sameout/__init__.py:__version__",
+]
+tag_format = "v$version"
+update_changelog_on_bump = false

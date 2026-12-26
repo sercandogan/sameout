@@ -59,7 +59,7 @@ For `check` and `query`, commit a `sameout.toml` to share your policy. For a per
 2. `sameout.toml` in the working directory, then the Git root for `check`
 3. The file named by `SAMEOUT_CONFIG`
 
-Files do not merge. Use `--mode strict` or `--mode statistical` to override the selected file for one run. A resolved key always requires equality. Disallowed schema changes and unverified comparisons still block success.
+Files do not merge. Use `--mode strict` or `--mode statistical` to override the selected file for one run. Use `--timeout SECONDS` to override `timeout_s` for one run. `timeout_s` defaults to 30 and must be greater than 0. Raise it for large warehouse scans; a timeout exits 3 as `unverified`. A resolved key always requires equality. Disallowed schema changes and unverified comparisons still block success.
 
 For example, this project allows statistical equivalence and reports categorical drift without failing the comparison. Omitted statistical checks default to `"error"`. An unknown check or invalid action exits 2.
 
@@ -95,6 +95,7 @@ psi = 0.1
 null_rate_delta = 0.0
 float_decimals = 6
 allow_nondeterministic = false
+timeout_s = 30
 
 [models.fct_orders]
 key = "order_id"

@@ -33,6 +33,9 @@ class ConfigSource(Protocol):
     @property
     def allow_nondeterministic(self) -> bool: ...
 
+    @property
+    def timeout(self) -> float | None: ...
+
 
 class DbtSource(Protocol):
     @property
@@ -79,7 +82,11 @@ class SqlPairSource(DbtSource, Protocol):
 
 def config_from_options(options: ConfigSource, *, search_from: Path | None = None) -> Config:
     cfg = load_config(options.config, search_from=search_from)
-    return cfg.merged(allow_nondeterministic=options.allow_nondeterministic or None, require_key=False)
+    return cfg.merged(
+        allow_nondeterministic=options.allow_nondeterministic or None,
+        require_key=False,
+        timeout_s=options.timeout,
+    )
 
 
 def dbt_project(

@@ -16,6 +16,7 @@ def test_load_config(tmp_path: Path) -> None:
                 "float_decimals = 4",
                 'key = "id"',
                 "allow_nondeterministic = true",
+                "timeout_s = 90",
             ]
         )
         + "\n",
@@ -28,6 +29,7 @@ def test_load_config(tmp_path: Path) -> None:
     assert cfg.float_decimals == 4
     assert cfg.key == "id"
     assert cfg.allow_nondeterministic is True
+    assert cfg.timeout_s == 90
 
 
 def test_load_snowflake_and_dbt_sections(tmp_path: Path) -> None:
@@ -62,7 +64,13 @@ def test_invalid_comparison_policy_is_usage_error(tmp_path: Path) -> None:
     from sameout.common.errors import UsageError
 
     path = tmp_path / "sameout.toml"
-    for policy in ('mode = "statistcal"', '[checks]\nrow_cont = "info"', '[checks]\nnull_rate = "maybe"'):
+    for policy in (
+        'mode = "statistcal"',
+        '[checks]\nrow_cont = "info"',
+        '[checks]\nnull_rate = "maybe"',
+        "timeout_s = 0",
+        "timeout_s = -1",
+    ):
         path.write_text(policy)
         with pytest.raises(UsageError):
             load_config(path)
