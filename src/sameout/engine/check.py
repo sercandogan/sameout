@@ -63,7 +63,22 @@ def check_equivalence(
                 raise UsageError("key columns must resolve to distinct output columns")
             key = resolved[0] if len(resolved) == 1 else tuple(resolved)
 
-    if schema_changes:
+    policy = cfg.schema_policy
+    changed_types = {c.column for c in schema_changes if c.change == "type"}
+    keys = key_columns(key) if key else ()
+    allowed = {
+        "type": policy.allow_type_changes and changed_types.isdisjoint(keys),
+        "added": policy.allow_added_columns,
+        "removed": policy.allow_removed_columns,
+        "order": policy.allow_reordered_columns,
+    }
+    # The string encoder casts both sides in SQL without parsing or rounding.
+    new_names = {name for name, _ in new_cols}
+    columns = [
+        (name, "string" if name in changed_types else kind)
+        for name, kind in old_cols if name in new_names
+    ]
+    if not columns or any(not allowed.get(c.change, False) for c in schema_changes):
         return CheckResult(
             verdict="changed",
             dialect=dialect,
@@ -80,7 +95,6 @@ def check_equivalence(
             rows=RowMetrics(),
         )
 
-    columns = old_cols
     stage1_sql = compile_stage1(
         old_sql,
         new_sql,
@@ -103,10 +117,10 @@ def check_equivalence(
     metric = "keyed_mismatches" if key else "row_mismatches"
     if _as_int(s1.get(metric)) == 0:
         return CheckResult(
-            verdict="identical",
+            verdict="equivalent" if schema_changes else "identical",
             dialect=dialect,
             rows=rows,
-            schema_changes=[],
+            schema_changes=schema_changes,
             findings=[],
             columns=[ColumnReport(kind=kind, name=name) for name, kind in columns],
             stages_run=[1],
@@ -154,6 +168,7 @@ def check_equivalence(
         return CheckResult(
             verdict="unverified" if analysis else "changed",
             dialect=dialect,
+            schema_changes=schema_changes,
             findings=[mismatch],
             rows=rows,
             stages_run=stages,
@@ -167,7 +182,7 @@ def check_equivalence(
         verdict=verdict,
         dialect=dialect,
         rows=rows,
-        schema_changes=[],
+        schema_changes=schema_changes,
         findings=findings,
         columns=reports,
         stages_run=stages,
@@ -261,9 +276,9 @@ def _schema_diff(
     for name, typ in new_schema:
         if name not in old_map:
             changes.append(SchemaChange(change="added", column=name, new_type=typ))
-    old_names = [n for n, _ in old_schema]
-    new_names = [n for n, _ in new_schema]
-    if not changes and old_names != new_names:
+    old_names = [n for n in old_map if n in new_map]
+    new_names = [n for n in new_map if n in old_map]
+    if old_names != new_names:
         changes.append(SchemaChange(change="order", new=new_names, old=old_names))
     changes.sort(key=lambda change: (change.change, change.column or ""))
     return changes

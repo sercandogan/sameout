@@ -9,6 +9,4 @@ The files examples/old.sql, examples/load.sql, and examples/seeds/*.csv are
 derived from that project. Jinja was compiled to plain SQL, and examples/new.sql
 is an equivalent rewrite of the compiled orders model.
 
-You may obtain a copy of the Apache License at:
-
-  http://www.apache.org/licenses/LICENSE-2.0
+A copy of the Apache License is included in examples/LICENSE-2.0.txt.

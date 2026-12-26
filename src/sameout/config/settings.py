@@ -48,7 +48,15 @@ class StatisticalChecks(FrozenModel):
     key_groups: Literal["info", "off"] = "info"
 
 
+class SchemaPolicy(FrozenModel):
+    allow_added_columns: bool = False
+    allow_type_changes: bool = False
+    allow_removed_columns: bool = False
+    allow_reordered_columns: bool = False
+
+
 class ModelSettings(FrozenModel):
+    schema_policy: SchemaPolicy = Field(default_factory=SchemaPolicy, alias="schema")
     mode: ComparisonMode = "strict"
     checks: StatisticalChecks = Field(default_factory=StatisticalChecks)
     row_count_pct: float = 0.0
@@ -87,6 +95,8 @@ class Config(ModelSettings):
         updates = model.model_dump(exclude_unset=True) if model else {}
         if "checks" in updates:
             updates["checks"] = self.checks.model_copy(update=updates["checks"])
+        if "schema_policy" in updates:
+            updates["schema_policy"] = self.schema_policy.model_copy(update=updates["schema_policy"])
         if key is not None:
             updates["key"] = key
         if "key" in updates:
@@ -144,7 +154,7 @@ def load_config(path: str | Path | None = None, *, search_from: Path | None = No
     if not isinstance(dbt_section, dict):
         raise UsageError("config [dbt] must be a table")
     payload = dict(section)
-    for name in ("checks", "models"):
+    for name in ("checks", "models", "schema"):
         if section is not data and name in data:
             if name in section:
                 raise UsageError(f"configure either [{name}] or [sameout.{name}]")
