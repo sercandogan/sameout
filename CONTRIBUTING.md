@@ -53,3 +53,20 @@ Use [the order status example](docs/statistics.md#reading-psi-and-js-together) a
 Write a failing test that shows the wrong verdict before editing the implementation. For a new statistical check, test both a blocking error and an informational finding. Assert the exit code and the finding code so an unrelated failure cannot satisfy the test.
 
 Keep result rows in the warehouse. Return aggregate metrics only. Test generated SQL against DuckDB and run the dialect parsing tests. Mention which live adapters you exercised when submitting a change.
+
+## Adding a SQL dialect
+
+Keep connection handling and execution in the adapter. Add a subclass of [Dialect](src/sameout/sqlgen/dialects/base.py) for warehouse SQL and register it in [the registry](src/sameout/sqlgen/dialects/__init__.py). The compiler calls the dialect for casts, hashes, percentiles and numeric impact queries. Prefer overriding a fragment such as `difference_operand` when the shared algorithm works. Override `wasserstein_sql` or `paired_sql` for a different query plan, preserving the aggregate columns `kind`, `column_name`, `metric` and `value`.
+
+For distribution checks, the dialect can replace these complete queries.
+
+| Method | Result |
+| --- | --- |
+| `categorical_profile_sql(side, name, topk)` | Stage 2 category counts for one side, with a `side` column and `kind = topk` |
+| `categorical_counts_sql(name, topk_values)` | Stage 3 counts aligned to the baseline categories, with `old:` and `new:` metric prefixes |
+| `numeric_drift_sql(name, edges)` | Stage 3 numeric metrics `psi`, `ks`, `n_old` and `n_new` |
+| `psi_sql(name, edges)` and `ks_sql(name, edges)` | One Stage 3 metric row each. Override either independently to keep the shared finite counts. |
+
+The default numeric query exposes `sameout_bins` with `bin`, `n_old`, `n_new`, `tot_old` and `tot_new`. Individual score queries may use these bins or read `sameout_old` and `sameout_new` directly. Keep each query compatible with `UNION ALL`. Use the dialect’s `q` for identifiers and `literal` for strings.
+
+Run `python -m pytest tests/test_dialects.py tests/test_warehouse_contract.py`. DuckDB runs locally. PostgreSQL 16 runs in CI. To exercise a live adapter locally, install the corresponding optional extra and set `SAMEOUT_TEST_POSTGRES_DSN` or `SAMEOUT_TEST_SNOWFLAKE_DSN` to a test connection URL. The contract uses synthetic SELECTs with no user tables. Snowflake queries may consume warehouse credits. BigQuery supports SQL generation only.

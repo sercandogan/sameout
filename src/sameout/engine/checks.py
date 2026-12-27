@@ -189,7 +189,8 @@ def enrich_equivalence_columns(
             sum_tol = None
         updates["margin_mean_rel_tol"] = mean_tol
         updates["margin_sum_rel_tol"] = sum_tol
-        if is_numeric_kind(column.kind or "") and (mean_tol is not None or sum_tol is not None):
+        # Keyed results use the matched differences and the exact row verdict.
+        if cfg.key is None and is_numeric_kind(column.kind or "") and (mean_tol is not None or sum_tol is not None):
             detail: dict[str, object] = {}
             std_old = _as_float(column.old_std)
             std_new = _as_float(column.new_std)
@@ -208,6 +209,7 @@ def enrich_equivalence_columns(
                     rel_tol=mean_tol,
                     alpha=cfg.alpha,
                     min_rows=cfg.stats.min_rows,
+                    allow_observed_match=rows.sample_pct is None and column.old_mean == column.new_mean,
                 )
                 detail["mean"] = mean_meta
                 updates["mean_equiv"] = mean_status
@@ -222,6 +224,7 @@ def enrich_equivalence_columns(
                     rel_tol=sum_tol,
                     alpha=cfg.alpha,
                     min_rows=cfg.stats.min_rows,
+                    allow_observed_match=rows.sample_pct is None and column.old_total == column.new_total,
                 )
                 detail["sum"] = sum_meta
                 updates["sum_equiv"] = sum_status

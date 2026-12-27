@@ -42,6 +42,16 @@ Unmatched rows — 2 old-only (100%), 2 new-only (100%)
 
 Here, two orders exchanged amounts. The aggregate checks pass even though both rows changed. Use `--key order_id` to catch reassignment. Unmatched counts include duplicate copies. One replacement contributes one old-only and one new-only row.
 
+With `--key order_id`, a swap of 10 and 20 between two orders gives this breakdown for the amount column.
+
+```text
+amount — 2 of 2 matched pairs changed (100.00%), 1 increased, 1 decreased
+  Mean change +0, mean absolute change 10, largest increase +10, largest decrease -10
+  Distribution distance (Wasserstein) 0 in column units
+```
+
+The same amounts still appear in the distribution, but each order changed by 10. The keyed check fails. For numeric changes, the report also shows shifts in the median, P95 and P99. JSON exposes these diagnostics as `columns[].paired`, `columns[].quantiles` and `columns[].wasserstein_1`. No additional settings are required.
+
 **Zero-config** `sameout check` uses the **balanced** preset (±0.5% equivalence). Use `preset = "exact"` or `--mode strict` for byte-for-byte normalized rows. With a `key`, values per key must match regardless of preset.
 
 `check` exits 1 for `changed` / `drifted`, 2 for usage errors, 3 for `unverified` or `inconclusive` (when the sample cannot prove the configured tolerance).

@@ -69,6 +69,31 @@ class SchemaChange(FrozenModel):
     new: list[str] | None = None
 
 
+class QuantileChange(FrozenModel):
+    old: float | None = None
+    new: float | None = None
+    delta: float | None = None
+
+
+class PairedImpact(FrozenModel):
+    compared: int
+    excluded_groups: int
+    increased: int
+    decreased: int
+    largest_increase: float | None = None
+    largest_decrease: float | None = None
+    mean_delta: float | None = None
+    mean_absolute_delta: float | None = None
+    ci_level: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def changed(self) -> int:
+        return self.increased + self.decreased
+
+
 class ColumnReport(FrozenModel):
     model_config = ConfigDict(extra="allow", frozen=True)
 
@@ -101,6 +126,9 @@ class ColumnReport(FrozenModel):
     ks_pvalue: float | None = None
     ks_pvalue_bh: float | None = None
     quantile_edges: list[float] | None = None
+    quantiles: dict[str, QuantileChange] | None = None
+    wasserstein_1: float | None = None
+    paired: PairedImpact | None = None
     mean_equiv: str | None = None
     sum_equiv: str | None = None
     equiv_detail: dict[str, Any] | None = None

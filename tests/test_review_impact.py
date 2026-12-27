@@ -142,3 +142,10 @@ def test_categorical_impact_is_visible(pair, capsys):
     Path("new.sql").write_text("SELECT IF(i<20, 'open', 'paid') AS status FROM range(100) t(i)")
     assert main(ARGS) == 1
     assert "category share gap 20%" in capsys.readouterr().out
+
+
+def test_small_nonzero_change_within_margin_is_uncertain(pair, capsys):
+    Path("old.sql").write_text("SELECT * FROM (VALUES (1000),(1100),(1200)) t(amount)")
+    Path("new.sql").write_text("SELECT * FROM (VALUES (1000),(1100),(1201)) t(amount)")
+    assert main(ARGS) == 3
+    assert "INCONCLUSIVE" in capsys.readouterr().out

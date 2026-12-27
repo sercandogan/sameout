@@ -5,7 +5,7 @@ from __future__ import annotations
 from sameout.config.presets import tolerance_label
 from sameout.config.settings import Config
 from sameout.engine.models import CheckResult, ColumnReport
-from sameout.engine.report import format_change, row_impact
+from sameout.engine.report import format_change, numeric_impact, row_impact
 
 
 def format_plain(result: CheckResult, cfg: Config, *, title: str = "sameout", verbose: bool = False) -> str:
@@ -48,7 +48,7 @@ def format_plain(result: CheckResult, cfg: Config, *, title: str = "sameout", ve
                     bits.append(f"{metric}={status}")
                     detail = (col.equiv_detail or {}).get(metric, {})
                     if "ci_low" in detail:
-                        bits.append(f"95% CI [{detail['ci_low']:.4g}, {detail['ci_high']:.4g}]")
+                        bits.append(f"{detail['ci_level']:.0%} CI [{detail['ci_low']:.4g}, {detail['ci_high']:.4g}]")
                     elif "reason" in detail:
                         bits.append(detail["reason"])
             if bits:
@@ -86,7 +86,10 @@ def _column_changes(col: ColumnReport, cfg: Config) -> list[str]:
                 if "delta" in detail and abs(detail["diff"]) > detail["delta"]:
                     status = "outside tolerance"
                 parts.append(f"{label} {status} at {tolerance_label(margin)}")
-    if not parts:
+    impact = numeric_impact(col)
+    if not parts and not impact:
         return []
     note = " (drift ignored)" if cfg.is_ignore_drift(col.name) else ""
-    return [f"{col.name}{note} — " + ", ".join(parts)]
+    if parts:
+        impact.insert(0, ", ".join(parts))
+    return [f"{col.name}{note} — {impact[0]}", *(f"  {line}" for line in impact[1:])]

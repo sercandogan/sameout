@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlglot import exp, parse_one
+from sqlglot import parse_one
 
 from sameout.common.errors import UsageError
 from sameout.common.keys import Key, key_columns
 from sameout.sqlgen.dialects import Dialect, get_dialect, is_categorical_kind, is_numeric_kind
+from sameout.sqlgen.impact import metric_rows
 from sameout.sqlgen.safety import strip_sql
 
-QUANTILES = [i / 10 for i in range(11)]
+QUANTILES = [i / 10 for i in range(11)] + [0.95, 0.99]
+REPORT_QUANTILES = {"p50": "q5", "p95": "q11", "p99": "q12"}
 SEP_CODE = 30
 HASH_SALT = "#sameout"
 
@@ -165,13 +167,13 @@ FROM sameout_differences
 
 
 def _metric_row(side: str, kind: str, column: str, metric: str, value_sql: str, dialect: Dialect) -> str:
-    col_lit = _sql_str(column, dialect)
+    col_lit = dialect.literal(column)
     return (
         "SELECT "
-        f"{_sql_str(side, dialect)} AS side, "
-        f"{_sql_str(kind, dialect)} AS kind, "
+        f"{dialect.literal(side)} AS side, "
+        f"{dialect.literal(kind)} AS kind, "
         f"{col_lit} AS column_name, "
-        f"{_sql_str(metric, dialect)} AS metric, "
+        f"{dialect.literal(metric)} AS metric, "
         f"{dialect.varchar(value_sql)} AS value"
     )
 
@@ -303,39 +305,17 @@ def compile_stage2(
                         d,
                     )
                 )
-                qcols = d.quantile_select_list(ident, QUANTILES)
-                qselect = ", ".join(qcols)
-                for i, _q in enumerate(QUANTILES):
-                    parts.append(
-                        _metric_row(
-                            side,
-                            "quantile",
-                            name,
-                            f"q{i}",
-                            (
-                                f"(SELECT q{i} FROM (SELECT {qselect} FROM {table} "
-                                f"WHERE {finite}) qq)"
-                            ),
-                            d,
-                        )
-                    )
-            if is_categorical_kind(kind):
-                cat_expr = d.varchar(ident)
-                parts.append(
-                    "SELECT "
-                    f"{_sql_str(side, d)} AS side, "
-                    f"{_sql_str('topk', d)} AS kind, "
-                    f"{_sql_str(name, d)} AS column_name, "
-                    f"{d.varchar('bucket')} AS metric, "
-                    f"{d.varchar('cnt')} AS value "
-                    "FROM ("
-                    f"SELECT COALESCE({cat_expr}, '__NULL__') AS bucket, COUNT(*) AS cnt "
-                    f"FROM {table} "
-                    f"GROUP BY {ident} "
-                    f"ORDER BY COUNT(*) DESC, COALESCE({cat_expr}, '__NULL__') ASC "
-                    f"LIMIT {max(1, int(topk))}"
-                    ") topk_src"
+                qselect = ", ".join(d.quantile_select_list(ident, QUANTILES))
+                quantiles = metric_rows(
+                    d, f"SELECT {qselect} FROM {table} WHERE {finite}",
+                    [f"q{i}" for i in range(len(QUANTILES))],
                 )
+                parts.append(
+                    f"SELECT '{side}' AS side, 'quantile' AS kind, {d.literal(name)} AS column_name, "
+                    f"metric, value FROM ({quantiles}) quantiles"
+                )
+            if is_categorical_kind(kind):
+                parts.append(d.categorical_profile_sql(side, name, topk))
     union = "\nUNION ALL\n".join(parts)
     sql = (
         f"{cte_prefix(old_sql, new_sql)}\n"
@@ -343,32 +323,6 @@ def compile_stage2(
         "ORDER BY side, kind, column_name, metric, value\n"
     )
     return _finalize(sql, dialect)
-
-
-def _bin_case(dialect: Dialect, ident: str, edges: Sequence[float]) -> str:
-    collapsed = _collapse(edges)
-    if not collapsed:
-        return f"CASE WHEN {ident} IS NULL THEN NULL ELSE 0 END"
-    if len(collapsed) == 1:
-        # Constant baseline: bin 0 is the constant, bin 1 is any other finite value.
-        lit = _num(collapsed[0])
-        return (
-            f"CASE WHEN {ident} IS NULL THEN NULL "
-            f"WHEN {dialect.dbl(ident)} = {lit} THEN 0 ELSE 1 END"
-        )
-    clauses = [f"WHEN {ident} IS NULL THEN NULL"]
-    for i in range(1, len(collapsed)):
-        lit = _num(collapsed[i])
-        clauses.append(f"WHEN {dialect.dbl(ident)} <= {lit} THEN {i - 1}")
-    last = len(collapsed) - 2
-    return "CASE " + " ".join(clauses) + f" ELSE {last} END"
-
-
-def _n_bins(edges: Sequence[float]) -> int:
-    collapsed = _collapse(edges)
-    if len(collapsed) <= 1:
-        return 2 if collapsed else 1
-    return len(collapsed) - 1
 
 
 def compile_stage3(
@@ -379,19 +333,20 @@ def compile_stage3(
     dialect: str,
     edges: dict[str, list[float]],
     topk_values: dict[str, list[str]],
+    key: Key | None = None,
 ) -> str:
     d = get_dialect(dialect)
     parts: list[str] = []
     for name, kind in columns:
-        ident = d.q(name)
-        if is_numeric_kind(kind) and name in edges and len(_collapse(edges[name])) >= 1:
-            bin_expr = _bin_case(d, ident, edges[name])
-            n_bins = _n_bins(edges[name])
-            # PSI and binned KS computed in SQL from baseline quantile bins.
-            parts.append(_numeric_drift_sql(d, name, ident, bin_expr, n_bins))
-        if is_categorical_kind(kind):
-            values = topk_values.get(name, [])
-            parts.append(_categorical_counts_sql(d, name, ident, values))
+        if is_numeric_kind(kind):
+            if not key or name not in key_columns(key):
+                parts.append(d.wasserstein_sql(name, kind))
+                if key:
+                    parts.append(d.paired_sql(key, name, kind))
+            if edges.get(name):
+                parts.append(d.numeric_drift_sql(name, edges[name]))
+        elif is_categorical_kind(kind):
+            parts.append(d.categorical_counts_sql(name, topk_values.get(name, [])))
     if not parts:
         sql = (
             f"{cte_prefix(old_sql, new_sql)}\n"
@@ -407,124 +362,6 @@ def compile_stage3(
     return _finalize(sql, dialect)
 
 
-def _numeric_drift_sql(
-    dialect: Dialect,
-    name: str,
-    ident: str,
-    bin_expr: str,
-    n_bins: int,
-) -> str:
-    # Build per-bin counts then PSI and KS D in SQL.
-    spine = " UNION ALL ".join(f"SELECT {i} AS bin" for i in range(n_bins))
-    eps = "0.000001"
-    old_pct = dialect.greatest(
-        f"({dialect.dbl('n_old')} / {dialect.dbl('NULLIF(tot_old, 0)')})",
-        eps,
-    )
-    new_pct = dialect.greatest(
-        f"({dialect.dbl('n_new')} / {dialect.dbl('NULLIF(tot_new, 0)')})",
-        eps,
-    )
-    psi_term = f"(({new_pct}) - ({old_pct})) * {dialect.ln(f'(({new_pct}) / ({old_pct}))')}"
-    cdf_old = (
-        "SUM(n_old) OVER (ORDER BY bin ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) "
-        f"/ {dialect.dbl('NULLIF(tot_old, 0)')}"
-    )
-    cdf_new = (
-        "SUM(n_new) OVER (ORDER BY bin ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) "
-        f"/ {dialect.dbl('NULLIF(tot_new, 0)')}"
-    )
-    inner = f"""
-SELECT
-  {_sql_str(name, dialect)} AS column_name,
-  {dialect.varchar('psi_val')} AS psi_val,
-  {dialect.varchar('ks_val')} AS ks_val,
-  {dialect.varchar('n_old_total')} AS n_old,
-  {dialect.varchar('n_new_total')} AS n_new
-FROM (
-  SELECT
-    SUM({psi_term}) AS psi_val,
-    MAX(ABS(cdf_old - cdf_new)) AS ks_val,
-    MAX(tot_old) AS n_old_total,
-    MAX(tot_new) AS n_new_total
-  FROM (
-    SELECT
-      bin,
-      n_old,
-      n_new,
-      tot_old,
-      tot_new,
-      {cdf_old} AS cdf_old,
-      {cdf_new} AS cdf_new
-    FROM (
-      SELECT
-        spine.bin AS bin,
-        COALESCE(o.cnt, 0) AS n_old,
-        COALESCE(n.cnt, 0) AS n_new,
-        SUM(COALESCE(o.cnt, 0)) OVER () AS tot_old,
-        SUM(COALESCE(n.cnt, 0)) OVER () AS tot_new
-      FROM ({spine}) spine
-      LEFT JOIN (
-        SELECT {bin_expr} AS bin, COUNT(*) AS cnt
-        FROM sameout_old
-        WHERE {dialect.finite_numeric(ident)}
-        GROUP BY 1
-      ) o ON o.bin = spine.bin
-      LEFT JOIN (
-        SELECT {bin_expr} AS bin, COUNT(*) AS cnt
-        FROM sameout_new
-        WHERE {dialect.finite_numeric(ident)}
-        GROUP BY 1
-      ) n ON n.bin = spine.bin
-    ) bins
-  ) windowed
-) scored
-"""
-    return (
-        "SELECT 'numeric' AS kind, column_name, 'psi' AS metric, psi_val AS value FROM ("
-        + inner
-        + ") s1\nUNION ALL\n"
-        "SELECT 'numeric' AS kind, column_name, 'ks' AS metric, ks_val AS value FROM ("
-        + inner
-        + ") s2\nUNION ALL\n"
-        "SELECT 'numeric' AS kind, column_name, 'n_old' AS metric, n_old AS value FROM ("
-        + inner
-        + ") s3\nUNION ALL\n"
-        "SELECT 'numeric' AS kind, column_name, 'n_new' AS metric, n_new AS value FROM ("
-        + inner
-        + ") s4"
-    )
-
-
-def _categorical_counts_sql(
-    dialect: Dialect,
-    name: str,
-    ident: str,
-    topk_values: Sequence[str],
-) -> str:
-    cat = f"COALESCE({dialect.varchar(ident)}, '__NULL__')"
-    if topk_values:
-        listed = ", ".join(_sql_str(v, dialect) for v in topk_values)
-        bucket = f"CASE WHEN {cat} IN ({listed}) THEN {cat} ELSE '__OTHER__' END"
-    else:
-        bucket = cat
-    return f"""
-SELECT 'categorical' AS kind, {_sql_str(name, dialect)} AS column_name,
-  {dialect.concat(_sql_str("old:", dialect), "bucket")} AS metric,
-  {dialect.varchar("cnt")} AS value
-FROM (
-  SELECT {bucket} AS bucket, COUNT(*) AS cnt FROM sameout_old GROUP BY 1
-) old_cat
-UNION ALL
-SELECT 'categorical' AS kind, {_sql_str(name, dialect)} AS column_name,
-  {dialect.concat(_sql_str("new:", dialect), "bucket")} AS metric,
-  {dialect.varchar("cnt")} AS value
-FROM (
-  SELECT {bucket} AS bucket, COUNT(*) AS cnt FROM sameout_new GROUP BY 1
-) new_cat
-"""
-
-
 def infer_output_columns(sql: str, dialect: str) -> list[str] | None:
     tree = parse_one(strip_sql(sql), read=dialect)
     names = list(getattr(tree, "named_selects", []))
@@ -533,22 +370,12 @@ def infer_output_columns(sql: str, dialect: str) -> list[str] | None:
     return names
 
 
-def _row_text(dialect: Dialect, alias: str) -> str:
-    if dialect.name == "duckdb":
-        return f"CAST({alias} AS VARCHAR)"
-    if dialect.name == "postgres":
-        return f"CAST({alias} AS TEXT)"
-    if dialect.name == "snowflake":
-        return f"TO_VARCHAR({alias})"
-    return f"TO_JSON_STRING({alias})"
-
-
 def compile_stage1_rowhash(
     old_sql: str, new_sql: str, *, dialect: str, key: Key | None = None
 ) -> str:
     d = get_dialect(dialect)
-    old_enc = _row_text(d, "sameout_old")
-    new_enc = _row_text(d, "sameout_new")
+    old_enc = d.row_text("sameout_old")
+    new_enc = d.row_text("sameout_new")
     return _stage1_sql(old_sql, new_sql, d, old_enc, new_enc, key)
 
 
@@ -604,23 +431,6 @@ def compile_emit_sql(
 
 def parse_check_sql(sql: str, dialect: str) -> None:
     parse_one(sql, read=dialect)
-
-
-def _sql_str(value: str, dialect: Dialect) -> str:
-    return exp.Literal.string(value).sql(dialect=dialect.name)
-
-
-def _num(value: float) -> str:
-    return repr(float(value))
-
-
-def _collapse(edges: Sequence[float]) -> list[float]:
-    out: list[float] = []
-    for edge in edges:
-        value = float(edge)
-        if not out or value > out[-1]:
-            out.append(value)
-    return out
 
 
 def _finalize(sql: str, dialect: str) -> str:
