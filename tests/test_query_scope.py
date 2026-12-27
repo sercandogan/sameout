@@ -1,30 +1,21 @@
-from __future__ import annotations
-
 import pytest
+from sqlglot import parse_one
 
+from sameout.common.errors import UsageError
 from sameout.sqlgen.compile import apply_query_scope
+from sameout.sqlgen.dialects import SUPPORTED_DIALECTS
 
 
-@pytest.mark.parametrize(
-    ("dialect", "needle"),
-    [
-        ("duckdb", "USING SAMPLE 10%"),
-        ("postgres", "TABLESAMPLE BERNOULLI (10)"),
-        ("snowflake", "TABLESAMPLE BERNOULLI (10)"),
-        ("bigquery", "TABLESAMPLE SYSTEM (10 PERCENT)"),
-    ],
-)
-def test_sample_emitted_per_dialect(dialect: str, needle: str) -> None:
-    sql = apply_query_scope("SELECT 1 AS x", dialect=dialect, sample=10.0)
-    assert needle in sql
-
-
-def test_where_is_pushed() -> None:
+@pytest.mark.parametrize("dialect", SUPPORTED_DIALECTS)
+def test_sample_emitted_per_dialect(dialect):
     sql = apply_query_scope(
-        "SELECT id, amount FROM t",
-        dialect="duckdb",
-        where="amount > 0",
-        sample=5.0,
+        "SELECT id, amount FROM t", dialect=dialect, sample=10, sample_by=("id", "amount"), where="amount > 0"
     )
-    assert "WHERE amount > 0" in sql
-    assert "USING SAMPLE 5%" in sql
+    parse_one(sql, read=dialect)
+    assert "MOD(" in sql and "amount > 0" in sql and "SAMPLE" not in sql
+
+
+def test_partial_sample_needs_stable_columns():
+    with pytest.raises(UsageError, match="sample-by"):
+        apply_query_scope("SELECT 1", dialect="duckdb", sample=5)
+    assert apply_query_scope("SELECT 1", dialect="duckdb", sample=100) == "SELECT 1"

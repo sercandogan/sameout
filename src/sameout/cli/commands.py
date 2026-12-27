@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 from sameout.cli.options import (
@@ -49,6 +50,7 @@ def _compare_cfg(cfg: Config, path: str, options: CheckOptions | QueryOptions) -
         mode=options.mode,
         where=options.where,
         sample=options.sample,
+        sample_by=options.sample_by,
         exclude_columns=exclude,
         timeout_s=options.timeout,
     )
@@ -86,11 +88,18 @@ def cmd_check(options: CheckOptions) -> int:
             chunks.append(emit_pair(old_sql, new_sql, dialect, model_cfg))
         sys.stdout.write("\n".join(chunks))
         return EXIT_OK
-    adapter = open_runtime(runtime, cfg)
-    try:
+    model_configs = {change.path: _compare_cfg(cfg, change.path, options) for change in changes}
+    with ExitStack() as stack:
+        adapters = {}
         results: list[tuple[str, CheckResult]] = []
         for change in changes:
-            model_cfg = _compare_cfg(cfg, change.path, options)
+            model_cfg = model_configs[change.path]
+            timeout = model_cfg.effective_timeout_s
+            if timeout not in adapters:
+                adapter = open_runtime(runtime, model_cfg)
+                stack.callback(adapter.close)
+                adapters[timeout] = adapter
+            adapter = adapters[timeout]
             try:
                 result = check_change(change, options.base, root, adapter, model_cfg, options, project)
             except UnverifiedError as exc:
@@ -98,13 +107,11 @@ def cmd_check(options: CheckOptions) -> int:
                     raise
                 result = CheckResult(verdict="unverified", dialect=adapter.dialect, message=str(exc))
             results.append((change.path, result))
-    finally:
-        adapter.close()
     return emit_results(
         results,
         options.format,
         analysis=options.command == "diff",
-        cfg=cfg,
+        model_configs=model_configs,
         verbose=options.verbose,
     )
 

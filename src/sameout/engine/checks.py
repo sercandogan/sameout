@@ -79,27 +79,32 @@ def numeric_drift(column: ColumnReport, cfg: Config) -> Finding | None:
     limit = margins.numeric_psi_limit
     shifted = _profile_shifted(column, cfg.float_decimals)
     ks_bad = margins.ks_max is not None and column.ks is not None and column.ks > margins.ks_max
-    if (
-        not ks_bad
-        and cfg.stats.fdr == "bh"
-        and column.ks_pvalue_bh is not None
-        and column.ks_pvalue_bh < cfg.alpha
-    ):
-        ks_bad = True
     psi_bad = column.psi is not None and column.psi >= limit
-    tol_bad = column.mean_equiv == "drifted" or column.sum_equiv == "drifted"
-    tolerable_equiv = column.mean_equiv in {"equivalent", "inconclusive"} or column.sum_equiv in {
-        "equivalent",
-        "inconclusive",
-    }
-    if not shifted and not psi_bad and not ks_bad and (tolerable_equiv or not tol_bad):
-        return None
+    # A small sample may be inconclusive for inference even though its observed
+    # change already breaches the business limit. Keep the two signals separate.
+    observed_excess = any(
+        abs(detail["diff"]) > detail["delta"]
+        for detail in (column.equiv_detail or {}).values()
+        if "delta" in detail
+    )
+    tol_bad = observed_excess or "drifted" in (column.mean_equiv, column.sum_equiv)
     if not (shifted or psi_bad or ks_bad or tol_bad):
         return None
+    # Statistical significance alone does not measure practical impact.
+    if ks_bad or psi_bad:
+        message = "numeric distribution exceeded its limit"
+    elif observed_excess:
+        message = "observed mean or total exceeded its tolerance"
+    elif tol_bad:
+        message = "mean or total failed the equivalence test"
+    else:
+        message = "numeric min/max/mean changed"
+    diagnostic = shifted and column.mean_equiv is not None and not (ks_bad or psi_bad or tol_bad)
     return Finding(
         code="numeric_drift",
         column=column.name,
-        message="numeric min/max/mean changed" if shifted else "numeric distribution drifted",
+        message=message,
+        severity="info" if diagnostic else "error",
         old_min=column.old_min if shifted else None,
         new_min=column.new_min if shifted else None,
         old_max=column.old_max if shifted else None,
@@ -179,15 +184,17 @@ def enrich_equivalence_columns(
                 mean_tol = contract.mean_rel_tol
             if contract.sum_rel_tol is not None:
                 sum_tol = contract.sum_rel_tol
-        if contract:
-            updates["margin_mean_rel_tol"] = mean_tol
-            updates["margin_sum_rel_tol"] = sum_tol
+        # A diagnostic-only size change also changes the total at a fixed mean.
+        if n_old != n_new and cfg.checks.row_count == "info":
+            sum_tol = None
+        updates["margin_mean_rel_tol"] = mean_tol
+        updates["margin_sum_rel_tol"] = sum_tol
         if is_numeric_kind(column.kind or "") and (mean_tol is not None or sum_tol is not None):
             detail: dict[str, object] = {}
             std_old = _as_float(column.old_std)
             std_new = _as_float(column.new_std)
-            n_old_col = _finite_n(n_old, column.old_null_rate)
-            n_new_col = _finite_n(n_new, column.new_null_rate)
+            n_old_col = _finite_n(n_old, column.old_null_rate, column.old_nonfinite_rate)
+            n_new_col = _finite_n(n_new, column.new_null_rate, column.new_nonfinite_rate)
             mean_status: EquivalenceStatus | None = None
             sum_status: EquivalenceStatus | None = None
             if mean_tol is not None and column.old_mean is not None and column.new_mean is not None:
@@ -227,8 +234,6 @@ def enrich_equivalence_columns(
 def equivalence_blockers(
     columns: list[ColumnReport],
     cfg: Config,
-    *,
-    rows: RowMetrics | None = None,
 ) -> list[tuple[str, str, str]]:
     """Return (column, aspect, status) tuples that block a statistical pass."""
     contracts = cfg.column_contracts()
@@ -256,12 +261,7 @@ def equivalence_blockers(
                 blockers.append((column.name, "mean", "inconclusive"))
             elif column.mean_equiv is None and _profile_shifted(column, cfg.float_decimals):
                 blockers.append((column.name, "mean", "profile"))
-        skip_sum = (
-            rows is not None
-            and rows.old_n != rows.new_n
-            and cfg.checks.row_count == "info"
-        )
-        if sum_tol is not None and not skip_sum:
+        if sum_tol is not None:
             if column.sum_equiv == "drifted":
                 blockers.append((column.name, "sum", "drifted"))
             elif column.sum_equiv == "inconclusive":
@@ -285,12 +285,11 @@ def evaluate(
     ) -> None:
         if finding is None or action == "off":
             return
-        contract = cfg.column_contracts().get(column or finding.column or "")
-        if contract and contract.action == "info":
+        if finding.code in {"numeric_drift", "categorical_drift"} and cfg.is_ignore_drift(column or ""):
             action = "info"
         severity = (
             "info"
-            if mismatch.severity == "error" or action == "info"
+            if strict or action == "info" or finding.severity == "info"
             else action
         )
         findings.append(finding.model_copy(update={"severity": severity}))
@@ -309,7 +308,7 @@ def evaluate(
         add(numeric_drift(column, cfg), actions.numeric_drift, column=column.name)
         add(categorical_drift(column, cfg), actions.categorical_drift, column=column.name)
 
-    blockers = equivalence_blockers(columns, cfg, rows=rows)
+    blockers = equivalence_blockers(columns, cfg)
     inconclusive = [b for b in blockers if b[2] == "inconclusive"]
     drifted_equiv = [b for b in blockers if b[2] in {"drifted", "profile"}]
 
@@ -340,7 +339,7 @@ def evaluate(
     findings.append(
         Finding(
             code="within_tolerance",
-            message="rows differ but equivalence is proven within configured margins",
+            message="normalized rows differ and aggregate checks passed",
             severity="info",
         )
     )
@@ -360,23 +359,14 @@ def apply_bh_ks(columns: list[ColumnReport], cfg: Config) -> list[ColumnReport]:
         return columns
     adjusted = benjamini_hochberg(p_values)
     out = list(columns)
-    ks_max = cfg.stats.margins.ks_max
     for index, p_bh in zip(indices, adjusted, strict=True):
         column = out[index]
         out[index] = column.model_copy(update={"ks_pvalue_bh": p_bh})
-        if ks_max is not None and column.ks is not None and column.ks > ks_max:
-            continue
-        if ks_max is not None and p_bh > ks_max:
-            pass
     return out
 
 
-def _finite_n(row_n: int, null_rate: float | None) -> int:
-    if row_n <= 0:
-        return 0
-    if null_rate is None:
-        return row_n
-    return max(0, int(round(row_n * (1.0 - null_rate))))
+def _finite_n(row_n: int, null_rate: float | None, nonfinite_rate: float | None) -> int:
+    return max(0, round(row_n * (1.0 - (null_rate or 0) - (nonfinite_rate or 0))))
 
 
 def _as_float(value: int | float | str | None) -> float | None:

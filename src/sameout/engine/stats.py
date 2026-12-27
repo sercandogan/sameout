@@ -210,8 +210,8 @@ def tost_mean_rel_equivalence(
     finite_n = min(n_old, n_new)
     ref = max(abs(mean_old), abs(mean_new), 1e-12)
     delta = rel_tol * ref
+    meta["delta"] = delta
     if finite_n < min_rows:
-        meta["delta"] = delta
         if abs(mean_new - mean_old) <= delta:
             meta["reason"] = "min_rows_observed_within_margin"
             return "equivalent", meta
@@ -227,15 +227,9 @@ def tost_mean_rel_equivalence(
     var_new = float(std_new) ** 2
     se = _welch_se(var_old, n_old, var_new, n_new)
     if se is None or se == 0.0:
-        ref = max(abs(mean_old), abs(mean_new), 1e-12)
-        delta = rel_tol * ref
         if abs(mean_new - mean_old) <= delta:
-            meta["delta"] = delta
             return "equivalent", meta
-        meta["delta"] = delta
         return "drifted", meta
-    ref = max(abs(mean_old), abs(mean_new), 1e-12)
-    delta = rel_tol * ref
     diff = mean_new - mean_old
     t_upper = (diff - delta) / se
     t_lower = (diff + delta) / se
@@ -269,29 +263,20 @@ def tost_sum_rel_equivalence(
     alpha: float,
     min_rows: int,
 ) -> tuple[EquivalenceStatus, dict[str, Any]]:
-    if n_old < min_rows or n_new < min_rows:
-        ref = max(abs(sum_old), abs(sum_new), 1e-12)
-        delta = rel_tol * ref
-        meta = {"reason": "min_rows", "sum_old": sum_old, "sum_new": sum_new, "delta": delta}
-        if abs(sum_new - sum_old) <= delta:
-            meta["reason"] = "min_rows_observed_within_margin"
-            return "equivalent", meta
-        return "inconclusive", meta
-    if std_old is None or std_new is None:
-        return "inconclusive", {"reason": "missing_std", "sum_old": sum_old, "sum_new": sum_new}
-    mean_old = sum_old / max(n_old, 1)
-    mean_new = sum_new / max(n_new, 1)
+    # Scale each observation by its side's count so the estimated means are
+    # totals and the standard errors are sqrt(n) * std, even for unequal n.
     status, meta = tost_mean_rel_equivalence(
-        mean_old=mean_old,
-        mean_new=mean_new,
-        std_old=std_old,
-        std_new=std_new,
+        mean_old=sum_old,
+        mean_new=sum_new,
+        std_old=std_old * n_old if std_old is not None else None,
+        std_new=std_new * n_new if std_new is not None else None,
         n_old=n_old,
         n_new=n_new,
         rel_tol=rel_tol,
         alpha=alpha,
         min_rows=min_rows,
     )
+    del meta["mean_old"], meta["mean_new"]
     meta["sum_old"] = sum_old
     meta["sum_new"] = sum_new
     return status, meta

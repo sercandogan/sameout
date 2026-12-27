@@ -6,12 +6,27 @@ from decimal import Decimal, localcontext
 from typing import Any
 
 from sameout.common.canonical import dumps
-from sameout.engine.models import CheckResult, ColumnReport, Finding, SchemaChange
+from sameout.common.keys import key_columns
+from sameout.engine.models import CheckResult, ColumnReport, Finding, RowMetrics, SchemaChange
 
 
 def format_json(result: CheckResult | dict[str, Any]) -> str:
     payload = result.to_dict() if isinstance(result, CheckResult) else result
     return dumps(payload)
+
+
+def row_impact(rows: RowMetrics) -> list[str]:
+    lines = []
+    if rows.sample_pct is not None and rows.sample_by:
+        names = ", ".join(key_columns(rows.sample_by))
+        lines.append(f"Sample only — {rows.sample_pct:g}% of groups by {names}")
+    if rows.old_n is not None and rows.new_n is not None:
+        lines.append(f"{rows.old_n} rows → {rows.new_n} rows (delta={rows.new_n - rows.old_n:+d})")
+        if rows.old_only or rows.new_only:
+            old_share = f" ({100 * rows.old_only / rows.old_n:.4g}%)" if rows.old_n and rows.old_only else ""
+            new_share = f" ({100 * rows.new_only / rows.new_n:.4g}%)" if rows.new_n and rows.new_only else ""
+            lines.append(f"Unmatched rows — {rows.old_only} old-only{old_share}, {rows.new_only} new-only{new_share}")
+    return lines
 
 
 def format_text(result: CheckResult) -> str:
@@ -22,10 +37,7 @@ def format_text(result: CheckResult) -> str:
     ]
     if result.message:
         lines.append(f"message: {result.message}")
-    if rows:
-        delta = _row_delta(rows.old_n, rows.new_n)
-        suffix = f" delta={delta}" if delta else ""
-        lines.append(f"rows: old={rows.old_n} new={rows.new_n}{suffix}")
+    lines.extend(row_impact(rows))
     if result.schema_changes:
         lines.append("schema_changes:")
         for change in result.schema_changes:
@@ -61,6 +73,7 @@ def format_markdown(result: CheckResult, *, title: str = "sameout") -> str:
         f"| Stages | {', '.join(str(s) for s in result.stages_run) or '—'} |",
         "",
     ]
+    lines.extend(row_impact(rows))
     if result.message:
         lines.extend([result.message, ""])
     if result.schema_changes:
@@ -101,7 +114,7 @@ def _number(value: Decimal) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def _change(label: str, old: Number, new: Number, *, rate: bool = False) -> tuple[str, str, str, str]:
+def format_change(label: str, old: Number, new: Number, *, rate: bool = False) -> tuple[str, str, str, str]:
     # Keep integer and fixed-point metrics exact, including values above 2**53.
     with localcontext() as ctx:
         ctx.prec = 80
@@ -134,16 +147,16 @@ def _details(f: Finding, column: ColumnReport | None) -> list[str]:
             ("Max", f.old_max, f.new_max),
         ):
             if old is not None or new is not None:
-                rows.append(_change(label, old, new))
+                rows.append(format_change(label, old, new))
     elif f.code == "null_rate" and column:
-        rows.append(_change("NULL rate", column.old_null_rate, column.new_null_rate, rate=True))
+        rows.append(format_change("NULL rate", column.old_null_rate, column.new_null_rate, rate=True))
     elif f.code == "nonfinite_rate" and column:
-        rows.append(_change("NaN/Inf rate", column.old_nonfinite_rate, column.new_nonfinite_rate, rate=True))
+        rows.append(format_change("NaN/Inf rate", column.old_nonfinite_rate, column.new_nonfinite_rate, rate=True))
     elif f.code == "fanout" and f.old_dup_keys is not None:
-        rows.append(_change("Duplicate keys", f.old_dup_keys, f.new_dup_keys))
-        rows.append(_change("Max rows/key", f.old_max_rows_per_key, f.new_max_rows_per_key))
+        rows.append(format_change("Duplicate keys", f.old_dup_keys, f.new_dup_keys))
+        rows.append(format_change("Max rows/key", f.old_max_rows_per_key, f.new_max_rows_per_key))
     elif f.code == "key_groups":
-        rows.append(_change("Key groups", f.old_groups, f.new_groups))
+        rows.append(format_change("Key groups", f.old_groups, f.new_groups))
     if len(rows) == 1:
         scores = [f"{name}={value:.6g}" for name, value in (("PSI", f.psi), ("JS", f.js)) if value is not None]
         return ["    " + "  ".join(scores)] if scores else []
@@ -166,9 +179,9 @@ def format_aggregates(columns: list[ColumnReport], *, markdown: bool) -> str:
                     )
             rows.append((f"Equiv [{col.name}]", detail, "", ""))
         if col.old_total != col.new_total:
-            rows.append(_change(f"Total [{col.name}]", col.old_total, col.new_total))
+            rows.append(format_change(f"Total [{col.name}]", col.old_total, col.new_total))
         if col.old_distinct != col.new_distinct:
-            rows.append(_change(f"Distinct [{col.name}]", col.old_distinct, col.new_distinct))
+            rows.append(format_change(f"Distinct [{col.name}]", col.old_distinct, col.new_distinct))
     if len(rows) == 1:
         return ""
     if markdown:

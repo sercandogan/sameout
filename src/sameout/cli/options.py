@@ -40,6 +40,7 @@ class CompareFlags(DbtFlags):
     allow_nondeterministic: bool = False
     timeout: float | None = Field(default=None, gt=0)
     where: str | None = None
+    sample_by: Key | None = None
     sample: float | None = Field(default=None, gt=0, le=100)
     exclude_columns: list[str] | None = None
     emit_sql: bool = False

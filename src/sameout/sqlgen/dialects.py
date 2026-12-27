@@ -177,16 +177,6 @@ class Dialect(FrozenModel):
             f"AND NOT {self.is_pos_inf(expr)} AND NOT {self.is_neg_inf(expr)})"
         )
 
-    def table_sample(self, percent: float) -> str:
-        pct = _fmt_q(percent)
-        if self.name == "duckdb":
-            return f"USING SAMPLE {pct}%"
-        if self.name == "postgres":
-            return f"TABLESAMPLE BERNOULLI ({pct})"
-        if self.name == "snowflake":
-            return f"TABLESAMPLE BERNOULLI ({pct})"
-        return f"TABLESAMPLE SYSTEM ({pct} PERCENT)"
-
 
 def _fmt_q(q: float) -> str:
     text = f"{q:.10f}".rstrip("0").rstrip(".")

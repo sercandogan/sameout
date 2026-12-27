@@ -2,21 +2,21 @@
 
 Run `sameout check --help` or `sameout query --help` for a short guide. Use `--format json` for scores and per-column profiles. Identical results stop at Stage 1, so you only see distribution metrics when rows differ.
 
-**When can a check fail the run?** Strict mode and keyed comparisons require matching normalized rows. The statistics help explain a mismatch. Only unkeyed `mode = "statistical"` lets profiles decide whether different rows can pass. A completed `sameout diff` exits 0 even when it reports changes. Each statistical check in `sameout check` defaults to `"error"`. Set a check to `"info"` to report it without failing the run.
+## What a pass means
+
+The default balanced preset checks aggregate differences. Swapping amounts between orders can preserve every column distribution. Check `rows.old_only` and `rows.new_only` in JSON to see how many normalized copies failed to match, even on a pass. These counts come from warehouse grouping. They do not distinguish updates from independent additions and removals.
+
+Use `--mode strict` for normalized row equality or `--key order_id` for exact comparison per key. Statistical findings then explain the change without overriding the row verdict.
 
 ## Counts and rates
 
-- **Row count** (`row_count`) measures the absolute change divided by the old count, using 1 as the denominator for an empty baseline. If a join increases the count from 100 to 103, check for duplicate matches. Setting `row_count_pct = 0.03` allows that change. A limit of 0.02 fails it.
-- **NULL rate** (`null_rate`) measures the absolute difference in the fraction of all rows with a missing value. Going from 2% to 5% is 3 percentage points, shown as `+3 pp`. Set `null_rate_delta = 0.03` to allow that change. If missing values were unexpected, check for unmatched rows in a left join.
-- **Nonfinite rate** (`nonfinite_rate`) uses the same calculation for NaN and positive or negative infinity in floating-point and decimal columns. NULLs are counted separately. If a division produces infinity in 2 of 1,000 previously finite rows, the rate rises by 0.002. Setting `nonfinite_rate_delta = 0.001` flags that change.
-
-All three checks trigger only **above** their limits. The default tolerance is zero. `nonfinite_rate_delta` inherits `null_rate_delta` unless set separately.
+Balanced allows a relative row-count change of 0.5% against the baseline and a change of 0.5 percentage points in each column’s NULL and nonfinite rates. The tight and loose presets use 0.1% and 2% respectively. `ignore_drift` keeps these checks active.
 
 ## Numeric and categorical drift
 
-**Numeric drift** (`numeric_drift`) checks the minimum, maximum, and arithmetic mean of finite values after rounding each statistic to `float_decimals` places. Any change triggers the check. It also checks the Population Stability Index (PSI). Raising the PSI threshold alone cannot allow a changed mean. Standard deviation describes spread and is reported for context.
+The numeric margin is the configured tolerance multiplied by the larger absolute value of the two means, with a floor of 1e-12 on that reference. The same calculation applies independently to totals. An observed change beyond the margin fails even if the sample is small. Changes to the minimum and maximum are reported for context.
 
-For example, adding 1 to every order amount moves the mean from 16.89 to 17.89 in the [Jaffle Shop example](../examples/README.md#reproduce-the-readme-failure). The row count and standard deviation stay the same, but the mean change triggers `numeric_drift`. The default rounding is `float_decimals = 6`.
+For at least 100 finite observations per side, sameout uses a normal approximation for two one-sided tests of equivalence. A wide interval can make a result inconclusive. With fewer observations or missing standard deviations, the fallback compares observed values directly. See `equiv_detail` in JSON for the method and margin. A pass in this case provides no population-level guarantee.
 
 For numeric PSI, sameout divides the old distribution into up to ten quantile buckets and uses those boundaries for both queries. Repeated boundaries collapse. A constant baseline gets two groups, equal to the old value and different from it. Without a finite baseline there are no numeric buckets. Changes inside a bucket can be invisible to the distribution scores.
 
@@ -24,8 +24,8 @@ For numeric PSI, sameout divides the old distribution into up to ten quantile bu
 
 | Score | What it tells you | Default trigger |
 | --- | --- | --- |
-| Population Stability Index (`psi`) | Compares the share in each bucket across versions. Large relative changes, especially a category appearing or disappearing, raise the score. | At least 0.1. Override with `numeric_psi` or `categorical_psi`. |
-| Jensen-Shannon divergence (`js`) | Measures how far each category distribution is from their midpoint, then averages those distances. Zero means matching shares. | At least 0.1 for categorical columns. |
+| Population Stability Index (`psi`) | Compares the share in each bucket across versions. Large relative changes, especially a category appearing or disappearing, raise the score. | At least 0.04 under balanced. |
+| Jensen-Shannon divergence (`js`) | Measures how far each category distribution is from their midpoint, then averages those distances. Zero means matching shares. | At least 0.03 under balanced. |
 
 Both scores use natural logarithms and a minimum bucket share of 0.000001 to handle empty buckets. Neither score is a percentage or a probability.
 
@@ -39,27 +39,20 @@ Both queries return 1,000 orders, but the new query counts 200 fewer orders as p
 | Refunded | 15% | 30% | +15 pp |
 | Cancelled | 5% | 10% | +5 pp |
 
-- **PSI = 0.1962** exceeds the default threshold of 0.1. The shares of refunded and cancelled orders both doubled.
-- **JS = 0.0242** stays below its default threshold of 0.1. JS uses a different scale, so compare each score with its own threshold.
+- **PSI = 0.1962** exceeds the balanced threshold of 0.04. The shares of refunded and cancelled orders both doubled.
+- **JS = 0.0242** stays below the balanced threshold of 0.03. JS uses a different scale, so compare each score with its own threshold.
 
 **Why did the check fail?** In unkeyed statistical mode, either score reaching its threshold triggers `categorical_drift`. The row count passes, but PSI triggers the finding. In strict mode, the changed rows alone decide the verdict.
 
 If this shift was unexpected, inspect the SQL that assigns order statuses. If it was intentional, compare the counts with the business rule. The scores alone cannot tell you whether the change is correct.
 
-To allow the example distribution shift for `orders.sql` alone, use the following settings without a key. PSI must stay below 0.20 and JS below 0.10. A score exactly at either limit still triggers the check.
+The largest category share gap is the biggest absolute difference between corresponding bucket shares, including the pooled other bucket. The example above has a 20 percentage point gap. JSON reports this as `max_category_share_delta = 0.2`.
 
-```toml
-[models.orders]
-mode = "statistical"
-categorical_psi = 0.20
-js = 0.10
-```
+## Distribution metrics and diagnostics
 
-## Diagnostic metrics
-
-- **Binned Kolmogorov-Smirnov distance** (`ks`) is the largest absolute gap in cumulative shares across numeric bucket boundaries. If 70% of old values and 50% of new values fall at or below one boundary, the distance is at least 0.20.
+- **Binned Kolmogorov-Smirnov distance** (`ks`) is the largest absolute gap in cumulative shares across numeric bucket boundaries. If 70% of old values and 50% of new values fall at or below one boundary, the distance is at least 0.20. The balanced preset fails above 0.06.
 - **Approximate KS p-value** (`ks_pvalue`) estimates how surprising that gap would be for independent samples from the same distribution. Binning, tied values and comparing two queries on the same underlying records limit this interpretation. A large p-value does not establish equality.
-- **Benjamini-Hochberg adjustment** (`ks_pvalue_bh`) accounts for looking at multiple numeric columns together. It helps prioritize unusually small p-values when scanning many columns. Neither p-value affects the verdict. The `alpha` setting does not change it.
+- **Benjamini-Hochberg adjustment** (`ks_pvalue_bh`) accounts for looking at multiple numeric columns together. It helps prioritize unusually small p-values when scanning many columns. Neither p-value affects the verdict.
 - **Distinct count** records how many different non-NULL values each column contains. A sudden drop may indicate a transformation that merged values.
 - **Fan-out** (`fanout`) highlights an increase in duplicate key groups or in the maximum rows per key. **Key groups** (`key_groups`) highlights any change in the number of distinct key tuples, including tuples with NULLs. A join can duplicate one key and lose another while preserving total row count.
 

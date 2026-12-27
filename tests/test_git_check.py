@@ -112,15 +112,15 @@ def test_check_clean_tree_exit_0(tmp_path: Path, capsys) -> None:  # type: ignor
     assert "Traceback" not in captured.err
 
 
-def test_check_toml_key_is_optional_when_column_missing(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
+def test_check_toml_key_is_required_when_column_missing(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
     repo, db = _init_repo(tmp_path)
     (repo / "sameout.toml").write_text('key = "order_id"\n', encoding="utf-8")
     _git(repo, "mv", "oldname.sql", "newname.sql")
     with _cwd(repo):
         code = main(["check", "newname.sql", "--base", "HEAD", "--db", str(db), "--format", "text"])
     captured = capsys.readouterr()
-    assert code == 0
-    assert "identical" in captured.out.lower() or "PASS" in captured.out
+    assert code == 2
+    assert "order_id" in captured.err
     assert "Traceback" not in captured.err
 
 

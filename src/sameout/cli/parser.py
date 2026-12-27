@@ -121,13 +121,13 @@ def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool)
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     parser.epilog = """Reading the results
   Default output is plain English. Use -v / --verbose or --format json for PSI, KS, and TOST details.
-  preset "exact" requires matching rows. Other presets prove equivalence within a tolerance (balanced: ±0.5%).
+  preset "exact" requires matching rows. Other presets check aggregates against limits (balanced: ±0.5%).
   With a key, row values per key must match. ignore_drift lists columns where drift is informational only.
 
   row_count          Relative change in the number of rows.
   null_rate          Change in the share of NULL values.
   nonfinite_rate     Change in the share of NaN and infinite values.
-  numeric_drift      Change in min, max, mean, or numeric bucket shares.
+  numeric_drift      Mean, total, or numeric distribution outside limits.
   categorical_drift  Change in shares of the most common baseline values.
 
   PSI (Population Stability Index) measures shifts across buckets.
@@ -135,7 +135,7 @@ def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool)
   Larger scores mean more drift. Neither score is a percentage.
   Binned KS measures the largest gap between cumulative shares.
   Benjamini-Hochberg adjusts approximate KS p-values across columns.
-  KS and its p-values are diagnostic only. Use --format json for details."""
+  The KS distance has a preset limit. Its p-values are diagnostic only. Use --format json for details."""
     _add_key_arg(parser)
     parser.add_argument("--config", help="Path to sameout.toml")
     parser.add_argument("--format", choices=("json", "text", "markdown"), default="text")
@@ -153,7 +153,14 @@ def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool)
         type=float,
         default=None,
         metavar="PCT",
-        help="Warehouse sample percentage for both sides (overrides config)",
+        help="Repeatable sample percentage by --sample-by or --key",
+    )
+    parser.add_argument(
+        "--sample-by",
+        action="extend",
+        type=lambda value: [name.strip() for name in value.split(",")],
+        metavar="COLUMN[,COLUMN...]",
+        help="Stable sampling columns, independent of the comparison key",
     )
     parser.add_argument(
         "--exclude-columns",

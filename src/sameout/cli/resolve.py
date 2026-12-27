@@ -91,7 +91,7 @@ def config_from_options(options: ConfigSource, *, search_from: Path | None = Non
     cfg = load_config(options.config, search_from=search_from)
     return cfg.merged(
         allow_nondeterministic=options.allow_nondeterministic or None,
-        require_key=False,
+        require_key=True,
         timeout_s=options.timeout,
         where=getattr(options, "where", None),
         sample=getattr(options, "sample", None),
@@ -385,8 +385,9 @@ def open_runtime(runtime: RuntimeConnection, cfg: Config) -> Any:
 def emit_pair(old_sql: str, new_sql: str, dialect: str, cfg: Config) -> str:
     where = cfg.where
     sample = cfg.effective_sample
-    old_sql = apply_query_scope(old_sql, dialect=dialect, where=where, sample=sample)
-    new_sql = apply_query_scope(new_sql, dialect=dialect, where=where, sample=sample)
+    sample_by = cfg.sample_by or cfg.key
+    old_sql = apply_query_scope(old_sql, dialect=dialect, where=where, sample=sample, sample_by=sample_by)
+    new_sql = apply_query_scope(new_sql, dialect=dialect, where=where, sample=sample, sample_by=sample_by)
     guard_sql(old_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
     guard_sql(new_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
     return compile_emit_sql(

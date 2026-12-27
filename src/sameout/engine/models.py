@@ -81,6 +81,7 @@ class ColumnReport(FrozenModel):
     null_rate_delta: float | None = None
     old_distinct: int | float | None = None
     new_distinct: int | float | None = None
+    max_category_share_delta: float | None = None
     old_nonfinite_rate: float | None = None
     new_nonfinite_rate: float | None = None
     nonfinite_rate_delta: float | None = None
@@ -119,6 +120,10 @@ class KeyMetrics(FrozenModel):
 
 
 class RowMetrics(FrozenModel):
+    old_only: int | None = None
+    new_only: int | None = None
+    sample_pct: float | None = None
+    sample_by: Key | None = None
     old_n: int | None = None
     new_n: int | None = None
     old_checksum: list[str] | None = None

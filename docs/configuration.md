@@ -12,8 +12,8 @@ Commit a root-level `sameout.toml` (no `[sameout]` wrapper). Validation uses `ex
 | `tolerance` | root, models | Optional single relative tolerance override (e.g. `0.001` = ±0.1%) |
 | `key` | root, models | Grain for keyed comparison |
 | `exclude_columns` | root, models | Drop columns from comparison SQL |
-| `ignore_drift` | root, models | Column names where numeric/categorical drift is reported as info |
-| `where`, `sample` | root, models | Pushdown filters (warehouse SQL) |
+| `ignore_drift` | root, models | Column names where numeric/categorical drift is informational. NULL and nonfinite checks still apply |
+| `where`, `sample`, `sample_by` | root, models | SQL predicate, percentage, and stable sampling columns |
 | `timeout_s` | root, models | Query timeout |
 | `[dbt]` | root | `project_dir`, `profile`, `target`, `profiles_dir`, manifests, `compile` |
 | `[snowflake]` | root | Snowflake connection fields |
@@ -44,7 +44,22 @@ project_dir = "."
 
 Use the SQL filename without `.sql`. `reports/orders.sql` matches `[models.orders]`. For `query` / `sql --old … --new …`, the **new** filename selects `[models.<stem>]`. Git renames use the new path.
 
-CLI flags override model settings, which override project defaults: `--key`, `--where`, `--sample`, `--exclude-columns`, `--timeout`, `--mode strict` (→ `preset = "exact"`), `--mode statistical` (→ `balanced` if no preset set), `-v` for raw statistics.
+CLI flags override model settings, which override project defaults: `--key`, `--where`, `--sample`, `--sample-by`, `--exclude-columns`, `--timeout`, `--mode strict` (→ `preset = "exact"`), `--mode statistical` (→ `balanced` if no preset set), `-v` for raw statistics.
+
+## Repeatable sampling
+
+```toml
+[models.payments]
+where = "status = 'paid'"
+sample = 10
+sample_by = ["tenant_id", "order_id"]
+```
+
+The warehouse hashes each group of sampling values and keeps groups below a common threshold. All rows in a group stay together across both queries and all comparison stages. The percentage is a target for groups. The fraction of rows can vary, especially when groups differ in size. Choose stable, high-cardinality columns and avoid columns changed by the refactor.
+
+A partial sample needs `sample_by` or a comparison `key`. The latter also requires exact matches per key. Use `--sample-by` alone with `--sample` to keep statistical comparison. Missing columns exit 2. Two empty samples exit 3. Use `--sample 100` to check every row matching the filter.
+
+The verdict, totals and unmatched counts describe the selected rows only. Hash filtering can still require a full scan. Grouped observations can be correlated, so treat uncertainty estimates as diagnostics and confirm material decisions with a full comparison.
 
 ## Configuration files
 

@@ -35,10 +35,12 @@ Use `diff` to see the impact of a change, such as excluding returned orders. Com
 Default terminal output is plain English (no statistics jargon). Add `-v` or `--format json` when you want PSI, KS, and TOST details.
 
 ```text
-FAIL amount — shifted +2.4% (limit ±0.5%)
-PASS revenue_eur — within ±0.5% (observed +0.04%, 95% range [-0.02%, +0.10%])
-INCONCLUSIVE revenue_eur — only 34 rows, too small to prove ±0.5% (use preset = "exact" or widen --where)
+PASS query — rows differ, aggregate checks passed (±0.5%)
+2 rows → 2 rows (delta=+0)
+Unmatched rows — 2 old-only (100%), 2 new-only (100%)
 ```
+
+Here, two orders exchanged amounts. The aggregate checks pass even though both rows changed. Use `--key order_id` to catch reassignment. Unmatched counts include duplicate copies. One replacement contributes one old-only and one new-only row.
 
 **Zero-config** `sameout check` uses the **balanced** preset (±0.5% equivalence). Use `preset = "exact"` or `--mode strict` for byte-for-byte normalized rows. With a `key`, values per key must match regardless of preset.
 
@@ -83,6 +85,6 @@ ignore_drift = ["updated_at"]
 tolerance = 0.001
 ```
 
-Under the hood, presets still run TOST equivalence, BH FDR, and distributional guards; you only choose how tight the gate is. CLI `--where`, `--sample`, and `--exclude-columns` override the file for one run.
+For a repeatable statistical sample, use `--sample 10 --sample-by order_id` without a comparison key. With a key, sampling uses that key by default and checks the selected groups exactly. A sample can miss rare changes. Use `--sample 100` for full coverage.
 
 [Configuration](docs/configuration.md) · [dbt, CI and fuzzing](docs/dbt.md) · [Statistical checks](docs/statistics.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

@@ -12,7 +12,6 @@ from sameout.config.settings import Config
 from sameout.engine.checks import apply_bh_ks, enrich_equivalence_columns, evaluate
 from sameout.engine.models import CheckResult, ColumnReport, Finding, KeyMetrics, RowMetrics, SchemaChange
 from sameout.engine.stats import (
-    benjamini_hochberg,
     categorical_psi,
     collapse_edges,
     jensen_shannon,
@@ -33,10 +32,9 @@ def check_equivalence(
 ) -> CheckResult:
     cfg = config or Config(preset="exact")
     dialect = adapter.dialect
-    where = cfg.where
     sample = cfg.effective_sample
-    old_sql = apply_query_scope(old_sql, dialect=dialect, where=where, sample=sample)
-    new_sql = apply_query_scope(new_sql, dialect=dialect, where=where, sample=sample)
+    old_sql = apply_query_scope(old_sql, dialect=dialect, where=cfg.where)
+    new_sql = apply_query_scope(new_sql, dialect=dialect, where=cfg.where)
     try:
         guard_sql(old_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
         guard_sql(new_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
@@ -49,10 +47,10 @@ def check_equivalence(
     old_cols = [(name, classify_type(typ)) for name, typ in old_schema]
     new_cols = [(name, classify_type(typ)) for name, typ in new_schema]
 
+    old_names = {name for name, _ in old_schema}
+    new_names = {name for name, _ in new_schema}
     key = cfg.key
     if key:
-        old_names = {name for name, _ in old_schema}
-        new_names = {name for name, _ in new_schema}
         resolved = []
         for name in key_columns(key):
             column = _resolve_output_key(name, old_names, new_names, dialect)
@@ -67,6 +65,21 @@ def check_equivalence(
                 raise UsageError("key columns must resolve to distinct output columns")
             key = resolved[0] if len(resolved) == 1 else tuple(resolved)
 
+    sample_by = None
+    if sample is not None:
+        source = cfg.sample_by or key
+        if not source:
+            raise UsageError("sampling requires --sample-by or --key with stable output columns")
+        sample_names = []
+        for name in key_columns(source):
+            column = _resolve_output_key(name, old_names, new_names, dialect)
+            if column is None:
+                raise UsageError(f"sampling column {name!r} is missing from query output")
+            sample_names.append(column)
+        sample_by = tuple(sample_names)
+        old_sql = apply_query_scope(old_sql, dialect=dialect, sample=sample, sample_by=sample_by)
+        new_sql = apply_query_scope(new_sql, dialect=dialect, sample=sample, sample_by=sample_by)
+
     policy = cfg.schema_policy
     changed_types = {c.column for c in schema_changes if c.change == "type"}
     keys = key_columns(key) if key else ()
@@ -77,7 +90,6 @@ def check_equivalence(
         "order": policy.allow_reordered_columns,
     }
     # The string encoder casts both sides in SQL without parsing or rounding.
-    new_names = {name for name, _ in new_cols}
     excluded = set(cfg.exclude_columns)
     columns = [
         (name, "string" if name in changed_types else kind)
@@ -115,12 +127,21 @@ def check_equivalence(
     s1 = stage1[0]
     checksum = ("sum1", "sum2", "xor1", "xor2")
     rows = RowMetrics(
+        old_only=_as_int(s1["old_only"]) if "old_only" in s1 else None,
+        new_only=_as_int(s1["new_only"]) if "new_only" in s1 else None,
+        sample_pct=sample,
+        sample_by=sample_by,
         old_n=_as_int(s1.get("old_n")),
         new_n=_as_int(s1.get("new_n")),
         old_checksum=[str(s1.get(f"old_{part}")) for part in checksum],
         new_checksum=[str(s1.get(f"new_{part}")) for part in checksum],
     )
     metric = "keyed_mismatches" if key else "row_mismatches"
+    if sample is not None and rows.old_n == rows.new_n == 0:
+        return CheckResult(
+            verdict="inconclusive", dialect=dialect, rows=rows, stages_run=[1],
+            message="Empty sample. Increase the sample percentage or compare all rows.",
+        )
     if _as_int(s1.get(metric)) == 0:
         return CheckResult(
             verdict="equivalent" if schema_changes else "identical",
@@ -149,7 +170,7 @@ def check_equivalence(
             dialect=dialect,
             key=key,
             topk=cfg.topk,
-            include_totals=analysis,
+            include_totals=True,
         )
         profile_rows = adapter.execute(stage2_sql)
         stages.append(2)
@@ -205,8 +226,6 @@ def _column_reports(
 ) -> list[ColumnReport]:
     """Build the same aggregate reports regardless of which checks block the run."""
     reports: list[ColumnReport] = []
-    numeric_indices: list[int] = []
-    p_values: list[float] = []
     for name, kind in columns:
         values: dict[str, Any] = {}
         for side in ("old", "new"):
@@ -231,17 +250,18 @@ def _column_reports(
             n_new = _as_int(drift.get(("numeric", name, "n_new"), 0))
             p_value = ks_pvalue(ks or 0.0, n_old, n_new)
             values.update(psi=psi, ks=ks, ks_pvalue=p_value, quantile_edges=edges.get(name, []))
-            if psi is not None:
-                numeric_indices.append(len(reports))
-                p_values.append(p_value)
         elif is_categorical_kind(kind):
             old_counts, new_counts = _cat_counts(drift, name)
             values["psi"] = categorical_psi(old_counts, new_counts)
             values["js"] = jensen_shannon(old_counts, new_counts)
+            old_total, new_total = sum(old_counts.values()), sum(new_counts.values())
+            if old_total and new_total:
+                values["max_category_share_delta"] = max(
+                    abs(old_counts.get(k, 0) / old_total - new_counts.get(k, 0) / new_total)
+                    for k in old_counts.keys() | new_counts.keys()
+                )
         reports.append(ColumnReport(name=name, kind=kind, **values))
 
-    for index, adjusted in zip(numeric_indices, benjamini_hochberg(p_values), strict=True):
-        reports[index] = reports[index].model_copy(update={"ks_pvalue_bh": adjusted})
     return reports
 
 

@@ -145,6 +145,7 @@ class ModelOverride(FrozenModel):
     exclude_columns: list[str] | None = None
     ignore_drift: list[str] | None = None
     where: str | None = None
+    sample_by: Key | None = None
     sample: float | None = Field(default=None, gt=0, le=100)
     timeout_s: float | None = Field(default=None, gt=0)
     columns: dict[str, ColumnOverride] = Field(default_factory=dict)
@@ -167,6 +168,7 @@ class Config(FrozenModel):
     exclude_columns: list[str] = Field(default_factory=list)
     ignore_drift: list[str] = Field(default_factory=list)
     where: str | None = None
+    sample_by: Key | None = None
     sample: float | None = Field(default=None, gt=0, le=100)
     timeout_s: float = Field(default=30.0, gt=0)
     allow_nondeterministic: bool = False
@@ -194,7 +196,10 @@ class Config(FrozenModel):
             return data
         if "mode" in data and "preset" not in data:
             data = dict(data)
-            data["preset"] = "exact" if data.pop("mode") == "strict" else "balanced"
+            mode = data.pop("mode")
+            if mode not in ("strict", "statistical"):
+                raise ValueError("mode must be strict or statistical")
+            data["preset"] = "exact" if mode == "strict" else "balanced"
         return data
 
     @model_validator(mode="after")
@@ -211,9 +216,6 @@ class Config(FrozenModel):
     ) -> None:
         rel = tolerance if tolerance is not None else PRESET_TOLERANCE[preset]
         mode: ComparisonMode = "strict" if preset == "exact" or rel is None else "statistical"
-        if rel is None and tolerance is not None:
-            rel = tolerance
-            mode = "statistical"
         psi_cap = min(0.25, rel * 8) if rel else 0.05
         ks_cap = min(0.35, rel * 12) if rel else 0.15
         js_cap = min(0.25, rel * 6) if rel else 0.05
@@ -284,7 +286,7 @@ class Config(FrozenModel):
 
     @property
     def effective_sample(self) -> float | None:
-        return self.sample
+        return None if self.sample == 100 else self.sample
 
     @property
     def float_decimals(self) -> int:
@@ -342,15 +344,15 @@ class Config(FrozenModel):
         tolerance: float | None = None,
         where: str | None = None,
         sample: float | None = None,
+        sample_by: Key | None = None,
         exclude_columns: list[str] | None = None,
         timeout_s: float | None = None,
     ) -> Config:
         stem = Path(path).stem
         model = self.models.get(stem)
-        merged = self.model_copy(deep=True)
         updates: dict[str, Any] = {}
         if model is not None:
-            for field in ("preset", "tolerance", "key", "where", "sample", "timeout_s"):
+            for field in ("preset", "tolerance", "key", "where", "sample", "sample_by", "timeout_s"):
                 val = getattr(model, field)
                 if val is not None:
                     updates[field] = val
@@ -373,36 +375,18 @@ class Config(FrozenModel):
             updates.setdefault("preset", "balanced")
         if where is not None:
             updates["where"] = where
+        if sample_by is not None:
+            updates["sample_by"] = sample_by
         if sample is not None:
             updates["sample"] = sample
         if exclude_columns is not None:
             updates["exclude_columns"] = exclude_columns
         if timeout_s is not None:
             updates["timeout_s"] = timeout_s
-        if updates:
-            merged = self.model_copy(update=updates)
-        ignore = list(merged.ignore_drift)
-        columns = dict(model.columns) if model else {}
-        if model and model.ignore_drift:
-            ignore.extend(model.ignore_drift)
+        merged = self.model_copy(update=updates)
         merged._apply_engine(
-            merged.preset,
-            merged.tolerance,
-            ignore,
-            columns,
+            merged.preset, merged.tolerance, merged.ignore_drift, model.columns if model else {}
         )
-        if model and model.columns:
-            contracts = dict(merged._column_contracts)
-            for col, override in model.columns.items():
-                if override.ignore:
-                    contracts[col] = ColumnStatContract(ignore=True)
-                elif override.ignore_drift:
-                    contracts[col] = contracts.get(col, ColumnStatContract()).model_copy(update={"action": "info"})
-                if override.tolerance is not None:
-                    contracts[col] = contracts.get(col, ColumnStatContract()).model_copy(
-                        update={"mean_rel_tol": override.tolerance, "sum_rel_tol": override.tolerance}
-                    )
-            object.__setattr__(merged, "_column_contracts", contracts)
         return merged
 
     def merged(
@@ -514,6 +498,7 @@ def starter_toml(*, dbt: bool) -> str:
         '# key = "order_id"',
         '# where = "status = \'paid\'"',
         '# sample = 10',
+        '# sample_by = "order_id"  # defaults to key',
         '# ignore_drift = ["legacy_status"]',
         "",
         "# [models.fct_orders.columns.amount]",

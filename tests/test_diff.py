@@ -33,7 +33,7 @@ def test_diff_reports_change_and_check_still_blocks(comparison, capsys):
     gate = json.loads(capsys.readouterr().out)
     assert gate["verdict"] == "changed"
     assert any(f["severity"] == "error" for f in gate["findings"])
-    assert all("old_total" not in c for c in gate["columns"])
+    assert next(c for c in gate["columns"] if c["name"] == "amount")["new_total"] == amount["new_total"]
 
 
 @pytest.mark.parametrize("fmt", ["text", "markdown"])

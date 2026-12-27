@@ -1,71 +1,58 @@
-"""Plain-English summaries for engineers who do not work in statistics daily."""
+"""Plain-language gate decisions and observed warehouse changes."""
 
 from __future__ import annotations
 
+from sameout.config.presets import tolerance_label
 from sameout.config.settings import Config
 from sameout.engine.models import CheckResult, ColumnReport
+from sameout.engine.report import format_change, row_impact
 
 
 def format_plain(result: CheckResult, cfg: Config, *, title: str = "sameout", verbose: bool = False) -> str:
-    lines: list[str] = []
-    header = title if title != "sameout" else ""
-    if header:
-        lines.append(header)
-    if result.verdict in ("identical", "equivalent"):
-        summary = f"PASS {header or 'query'} — {cfg.tolerance_phrase()}"
-        if result.verdict == "identical":
-            summary = f"PASS {header or 'query'} — identical rows"
-        if result.message:
-            summary += f" ({result.message})"
-        lines.append(summary)
+    name = title if title and title != "sameout" else "query"
+    limit = cfg.tolerance_phrase()
+    if result.verdict == "identical":
+        summary = f"PASS {name} — identical rows"
+    elif result.verdict == "equivalent":
+        summary = f"PASS {name} — rows differ, aggregate checks passed ({limit})"
     elif result.verdict == "inconclusive":
-        lines.append(f"INCONCLUSIVE {header or 'query'} — sample too small to prove {cfg.tolerance_phrase()}")
+        summary = f"INCONCLUSIVE {name} — insufficient evidence for {limit}"
     elif result.verdict == "unverified":
-        lines.append(f"UNVERIFIED {header or 'query'} — {result.message or 'could not complete check'}")
+        summary = f"UNVERIFIED {name}"
     else:
-        detail = result.message or ""
-        if not detail and any(f.code == "deleted" for f in result.findings):
-            detail = "SQL file was deleted relative to the base ref"
-        suffix = f" — {detail}" if detail else ""
-        lines.append(f"FAIL {header or 'query'} — result changed ({result.verdict}){suffix}")
+        policy = "exact match per key" if cfg.key else limit
+        summary = f"FAIL {name} — result changed ({policy})"
 
-    for line in _column_lines(result, cfg):
-        if line not in lines:
-            lines.append(line)
-
-    blocking = [f for f in result.findings if f.severity == "error"]
-    if blocking and result.verdict not in ("identical", "equivalent"):
-        for finding in blocking:
-            if finding.code in {"keyed_mismatch", "row_mismatch"}:
-                lines.append(f"FAIL rows — normalized data differs ({finding.code})")
-            elif finding.code == "row_count":
-                if finding.pct:
-                    lines.append(f"FAIL row_count — count changed by {finding.pct:.2%}")
-                else:
-                    lines.append("FAIL row_count")
-            elif finding.code == "inconclusive":
-                lines.append(
-                    f"INCONCLUSIVE — only {result.rows.old_n or '?'} rows; "
-                    f"use preset = \"exact\" or narrow --where"
-                )
-
+    lines = [summary]
+    if result.message:
+        lines.append(result.message)
+    lines.extend(row_impact(result.rows))
+    for change in result.schema_changes:
+        lines.append(f"Schema — {change.change} {change.column or ''}".rstrip())
+    for finding in result.findings:
+        if finding.code in {"row_mismatch", "within_tolerance", "inconclusive"}:
+            continue
+        label = finding.column or finding.code
+        prefix = "FAIL" if finding.severity == "error" else "INFO"
+        lines.append(f"{prefix} {label} — {finding.message}")
+    for col in result.columns:
+        if col.checked is not False:
+            lines.extend(_column_changes(col, cfg))
     if verbose:
-        lines.append("")
         lines.append("verbose:")
         for col in result.columns:
-            bits = []
-            if col.psi is not None:
-                bits.append(f"PSI={col.psi:.4g}")
-            if col.ks is not None:
-                bits.append(f"KS={col.ks:.4g}")
-            if col.js is not None:
-                bits.append(f"JS={col.js:.4g}")
-            if col.ks_pvalue_bh is not None:
-                bits.append(f"p_bh={col.ks_pvalue_bh:.4g}")
-            if col.mean_equiv:
-                bits.append(f"mean={col.mean_equiv}")
+            scores = (("PSI", col.psi), ("KS", col.ks), ("JS", col.js), ("p_bh", col.ks_pvalue_bh))
+            bits = [f"{label}={value:.4g}" for label, value in scores if value is not None]
+            for metric, status in (("mean", col.mean_equiv), ("sum", col.sum_equiv)):
+                if status:
+                    bits.append(f"{metric}={status}")
+                    detail = (col.equiv_detail or {}).get(metric, {})
+                    if "ci_low" in detail:
+                        bits.append(f"95% CI [{detail['ci_low']:.4g}, {detail['ci_high']:.4g}]")
+                    elif "reason" in detail:
+                        bits.append(detail["reason"])
             if bits:
-                lines.append(f"  {col.name}: " + " ".join(bits))
+                lines.append(f"  {col.name} " + " ".join(bits))
     return "\n".join(lines) + "\n"
 
 
@@ -74,67 +61,32 @@ def format_plain_markdown(result: CheckResult, cfg: Config, *, title: str, verbo
     return f"## {title}\n\n```text\n{body}\n```\n"
 
 
-def _column_lines(result: CheckResult, cfg: Config) -> list[str]:
-    limit = cfg.display_tolerance
-    limit_pct = (limit * 100) if limit else None
-    out: list[str] = []
-    for col in result.columns:
-        if col.checked is False:
+def _column_changes(col: ColumnReport, cfg: Config) -> list[str]:
+    parts = []
+    for metric, label in (
+        ("total", "total"), ("mean", "mean"), ("min", "min"), ("max", "max"),
+        ("distinct", "distinct"), ("null_rate", "NULL"), ("nonfinite_rate", "NaN/Inf"),
+    ):
+        old, new = getattr(col, f"old_{metric}"), getattr(col, f"new_{metric}")
+        if old == new:
             continue
-        phrase = _numeric_line(col.name, col, limit_pct, cfg)
-        if phrase:
-            out.append(phrase)
-    if not out and result.verdict == "inconclusive":
-        n = result.rows.old_n or result.rows.new_n
-        if n is not None:
-            out.append(
-                f"INCONCLUSIVE — only {n} rows, too small to prove {cfg.tolerance_phrase()} "
-                f'(use preset = "exact" or widen --where)'
-            )
-    return out
-
-
-def _numeric_line(name: str, col: ColumnReport, limit_pct: float | None, cfg: Config) -> str | None:
-    meta = (col.equiv_detail or {}).get("mean") if col.equiv_detail else None
-    if not isinstance(meta, dict) and col.mean_equiv is None:
-        return None
-    if col.mean_equiv == "equivalent":
-        obs = meta.get("diff") if isinstance(meta, dict) else None
-        obs_pct = _rel_pct(obs, meta)
-        ci = ""
-        if isinstance(meta, dict) and meta.get("ci_low") is not None:
-            lo = _rel_pct(meta["ci_low"], meta)
-            hi = _rel_pct(meta["ci_high"], meta)
-            if lo is not None and hi is not None:
-                ci = f", 95% range [{lo:+.2g}%, {hi:+.2g}%]"
-        obs_s = f"{obs_pct:+.2g}%" if obs_pct is not None else "within margin"
-        lim = f"±{limit_pct:g}%" if limit_pct else cfg.tolerance_phrase()
-        return f"PASS {name} — within {lim} (observed {obs_s}{ci})"
-    if col.mean_equiv == "drifted":
-        obs_pct = _rel_pct(meta.get("diff") if isinstance(meta, dict) else None, meta)
-        lim = f"±{limit_pct:g}%" if limit_pct else cfg.tolerance_phrase()
-        shift = f"{obs_pct:+.1f}%" if obs_pct is not None else "beyond margin"
-        return f"FAIL {name} — shifted {shift} (limit {lim})"
-    if col.mean_equiv == "inconclusive":
-        n = meta.get("mean_old") if isinstance(meta, dict) else None
-        lim = f"±{limit_pct:g}%" if limit_pct else cfg.tolerance_phrase()
-        return (
-            f"INCONCLUSIVE {name} — only {int(n) if n else '?'} rows, "
-            f"too small to prove {lim} (use preset = \"exact\" or widen --where)"
-        )
-    return None
-
-
-def _rel_pct(diff: object, meta: dict[str, object] | None) -> float | None:
-    if diff is None or meta is None or not isinstance(diff, (int, float)):
-        return None
-    try:
-        d = float(diff)
-        mo = meta.get("mean_old", 0)
-        mn = meta.get("mean_new", 0)
-        mo_f = float(mo) if isinstance(mo, (int, float)) else 0.0
-        mn_f = float(mn) if isinstance(mn, (int, float)) else 0.0
-        ref = max(abs(mo_f), abs(mn_f), 1e-12)
-        return (d / ref) * 100
-    except (TypeError, ValueError):
-        return None
+        _, before, after, delta = format_change(label, old, new, rate=metric.endswith("_rate"))
+        parts.append(f"{label} {before} → {after} ({delta})")
+    if col.max_category_share_delta:
+        parts.append(f"largest category share gap {100 * col.max_category_share_delta:.4g}%")
+    if col.ks:
+        parts.append(f"largest cumulative share gap {col.ks:.3%}")
+    if not cfg.key and cfg.mode == "statistical" and not cfg.is_ignore_drift(col.name):
+        for label, status, margin in (
+            ("mean", col.mean_equiv, col.margin_mean_rel_tol),
+            ("total", col.sum_equiv, col.margin_sum_rel_tol),
+        ):
+            if status in {"inconclusive", "drifted"}:
+                detail = (col.equiv_detail or {}).get("sum" if label == "total" else label, {})
+                if "delta" in detail and abs(detail["diff"]) > detail["delta"]:
+                    status = "outside tolerance"
+                parts.append(f"{label} {status} at {tolerance_label(margin)}")
+    if not parts:
+        return []
+    note = " (drift ignored)" if cfg.is_ignore_drift(col.name) else ""
+    return [f"{col.name}{note} — " + ", ".join(parts)]

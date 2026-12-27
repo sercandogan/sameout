@@ -21,6 +21,7 @@ def emit_results(
     *,
     analysis: bool = False,
     cfg: Config | None = None,
+    model_configs: dict[str, Config] | None = None,
     verbose: bool = False,
 ) -> int:
     """Keep the observed verdict in diff reports, even when changes are intentional."""
@@ -46,7 +47,9 @@ def emit_results(
                 item["path"] = name
             items.append(item)
             continue
-        use_plain = cfg is not None and not verbose and not analysis
+        if model_configs is not None:
+            cfg = model_configs[name]
+        use_plain = cfg is not None and not analysis
         if fmt == "markdown":
             section = (
                 format_plain_markdown(result, cfg, title=name, verbose=verbose)
@@ -55,7 +58,7 @@ def emit_results(
             )
         else:
             if use_plain and cfg is not None:
-                section = format_plain(result, cfg, title=name if multiple or analysis else "", verbose=verbose)
+                section = format_plain(result, cfg, title=name, verbose=verbose)
             else:
                 title = f"## {name}\n" if multiple or analysis else ""
                 section = title + format_text(result)
