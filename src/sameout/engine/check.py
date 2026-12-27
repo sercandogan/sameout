@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from math import sqrt
+from statistics import NormalDist
 from typing import Any
 
 from sameout.adapters.base import Adapter
@@ -10,14 +12,23 @@ from sameout.common.errors import UnverifiedError, UsageError
 from sameout.common.keys import Key, key_columns
 from sameout.config.settings import Config
 from sameout.engine.checks import apply_bh_ks, enrich_equivalence_columns, evaluate
-from sameout.engine.models import CheckResult, ColumnReport, Finding, KeyMetrics, RowMetrics, SchemaChange
+from sameout.engine.models import (
+    CheckResult,
+    ColumnReport,
+    Finding,
+    KeyMetrics,
+    PairedImpact,
+    QuantileChange,
+    RowMetrics,
+    SchemaChange,
+)
 from sameout.engine.stats import (
     categorical_psi,
     collapse_edges,
     jensen_shannon,
     ks_pvalue,
 )
-from sameout.sqlgen.compile import apply_query_scope, compile_stage1, compile_stage2, compile_stage3
+from sameout.sqlgen.compile import REPORT_QUANTILES, apply_query_scope, compile_stage1, compile_stage2, compile_stage3
 from sameout.sqlgen.dialects import classify_type, is_categorical_kind, is_numeric_kind
 from sameout.sqlgen.safety import guard_sql, strip_sql
 
@@ -185,6 +196,7 @@ def check_equivalence(
             dialect=dialect,
             edges=edges,
             topk_values=topk_values,
+            key=key,
         )
         drift_rows = adapter.execute(stage3_sql)
         stages.append(3)
@@ -202,7 +214,7 @@ def check_equivalence(
             message=f"Diagnostic queries incomplete: {exc}",
         )
 
-    reports = _column_reports(columns, profile, drift, edges)
+    reports = _column_reports(columns, profile, drift, edges, cfg)
     reports = enrich_equivalence_columns(reports, cfg, rows=rows)
     reports = apply_bh_ks(reports, cfg)
     key_metrics = _key_metrics(profile, key) if key else None
@@ -223,6 +235,7 @@ def _column_reports(
     profile: dict[tuple[str, str, str, str], Any],
     drift: dict[tuple[str, str, str], Any],
     edges: dict[str, list[float]],
+    cfg: Config,
 ) -> list[ColumnReport]:
     """Build the same aggregate reports regardless of which checks block the run."""
     reports: list[ColumnReport] = []
@@ -244,6 +257,16 @@ def _column_reports(
                 values[f"{rate}_delta"] = abs(new - old)
 
         if is_numeric_kind(kind):
+            quantiles = {}
+            for label, metric in REPORT_QUANTILES.items():
+                before = _as_float(profile.get(("old", "quantile", name, metric)))
+                after = _as_float(profile.get(("new", "quantile", name, metric)))
+                delta = after - before if before is not None and after is not None else None
+                quantiles[label] = QuantileChange(old=before, new=after, delta=delta)
+            values["quantiles"] = quantiles
+            values["wasserstein_1"] = _as_float(drift.get(("numeric", name, "wasserstein_1")))
+            if ("paired", name, "compared") in drift:
+                values["paired"] = _paired_impact(drift, name, cfg)
             psi = _as_float(drift.get(("numeric", name, "psi")))
             ks = _as_float(drift.get(("numeric", name, "ks")))
             n_old = _as_int(drift.get(("numeric", name, "n_old"), 0))
@@ -263,6 +286,31 @@ def _column_reports(
         reports.append(ColumnReport(name=name, kind=kind, **values))
 
     return reports
+
+
+def _paired_impact(drift: dict[tuple[str, str, str], Any], name: str, cfg: Config) -> PairedImpact:
+    def number(metric: str) -> float | None:
+        return _as_float(drift.get(("paired", name, metric)))
+
+    def count(metric: str) -> int:
+        return _as_int(drift.get(("paired", name, metric)))
+
+    n = count("compared")
+    mean = number("mean_delta")
+    std = number("std_delta")
+    level = low = high = None
+    # A sampled cluster may contain multiple records. Avoid an independent-pair
+    # interval when sampling by a different grain.
+    if n >= cfg.stats.min_rows and std is not None and mean is not None and cfg.effective_sample is None:
+        level = cfg.stats.confidence
+        half_width = NormalDist().inv_cdf((1 + level) / 2) * std / sqrt(n)
+        low, high = mean - half_width, mean + half_width
+    return PairedImpact(
+        compared=n, excluded_groups=count("excluded_groups"), increased=count("increased"),
+        decreased=count("decreased"), largest_increase=number("largest_increase"),
+        largest_decrease=number("largest_decrease"), mean_delta=mean,
+        mean_absolute_delta=number("mean_absolute_delta"), ci_level=level, ci_low=low, ci_high=high,
+    )
 
 
 def _resolve_output_key(

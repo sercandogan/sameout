@@ -163,6 +163,46 @@ def _details(f: Finding, column: ColumnReport | None) -> list[str]:
     return _aligned_rows(rows)
 
 
+def numeric_impact(col: ColumnReport) -> list[str]:
+    """Shared language for check, query and diff. All deltas are new minus old."""
+    lines: list[str] = []
+    pair = col.paired
+    if pair and (pair.changed or pair.excluded_groups):
+        if pair.compared:
+            summary = (
+                f"{pair.changed} of {pair.compared} matched pairs changed ({pair.changed / pair.compared:.2%}), "
+                f"{pair.increased} increased, {pair.decreased} decreased"
+            )
+        else:
+            summary = "No comparable pairs"
+        if pair.excluded_groups:
+            summary += f", {pair.excluded_groups} key groups excluded"
+        lines.append(summary)
+        if pair.changed and pair.mean_delta is not None and pair.mean_absolute_delta is not None:
+            changes = [f"Mean change {pair.mean_delta:+.6g}", f"mean absolute change {pair.mean_absolute_delta:.6g}"]
+            if pair.largest_increase is not None:
+                changes.append(f"largest increase {pair.largest_increase:+.6g}")
+            if pair.largest_decrease is not None:
+                changes.append(f"largest decrease {pair.largest_decrease:+.6g}")
+            lines.append(", ".join(changes))
+            if pair.ci_level is not None and pair.ci_low is not None and pair.ci_high is not None:
+                lines.append(f"{pair.ci_level:.0%} interval for mean change [{pair.ci_low:+.6g}, {pair.ci_high:+.6g}]")
+    quantiles = []
+    for key, change in (col.quantiles or {}).items():
+        if change.old == change.new:
+            continue
+        label = "Median" if key == "p50" else key.upper()
+        before = f"{change.old:.7g}" if change.old is not None else "n/a"
+        after = f"{change.new:.7g}" if change.new is not None else "n/a"
+        delta = f" ({change.delta:+.5g})" if change.delta is not None else ""
+        quantiles.append(f"{label} {before} → {after}{delta}")
+    if quantiles:
+        lines.append(", ".join(quantiles))
+    if col.wasserstein_1 is not None and (col.wasserstein_1 or lines):
+        lines.append(f"Distribution distance (Wasserstein) {col.wasserstein_1:.6g} in column units")
+    return lines
+
+
 def format_aggregates(columns: list[ColumnReport], *, markdown: bool) -> str:
     """Show aggregate changes even when they fall below statistical thresholds."""
     rows = [("Metric", "Before", "After", "Delta")]
@@ -182,13 +222,15 @@ def format_aggregates(columns: list[ColumnReport], *, markdown: bool) -> str:
             rows.append(format_change(f"Total [{col.name}]", col.old_total, col.new_total))
         if col.old_distinct != col.new_distinct:
             rows.append(format_change(f"Distinct [{col.name}]", col.old_distinct, col.new_distinct))
+    impact = [f"- {col.name} — {line}" for col in columns for line in numeric_impact(col)]
+    extra = "\n" + "\n".join(impact) + "\n" if impact else ""
     if len(rows) == 1:
-        return ""
+        return extra
     if markdown:
         table = ["| " + " | ".join(row) + " |" for row in rows]
         table.insert(1, "| --- | ---: | ---: | ---: |")
-        return "\n### Aggregate changes\n\n" + "\n".join(table) + "\n"
-    return "aggregate changes:\n" + "\n".join(_aligned_rows(rows)) + "\n"
+        return "\n### Aggregate changes\n\n" + "\n".join(table) + "\n" + extra
+    return "aggregate changes:\n" + "\n".join(_aligned_rows(rows)) + "\n" + extra
 
 
 def _aligned_rows(rows: list[tuple[str, str, str, str]]) -> list[str]:

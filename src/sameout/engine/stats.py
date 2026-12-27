@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from statistics import NormalDist
 from typing import Any, Literal
 
 PSI_EPS = 1e-6
@@ -173,18 +174,6 @@ def categorical_psi(
     return total
 
 
-def _norm_cdf(z: float) -> float:
-    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
-
-
-def _welch_se(var_old: float, n_old: int, var_new: float, n_new: int) -> float | None:
-    if n_old < 2 or n_new < 2:
-        return None
-    if var_old < 0 or var_new < 0:
-        return None
-    return math.sqrt(var_old / n_old + var_new / n_new)
-
-
 EquivalenceStatus = Literal["equivalent", "drifted", "inconclusive"]
 
 
@@ -199,56 +188,44 @@ def tost_mean_rel_equivalence(
     rel_tol: float,
     alpha: float,
     min_rows: int,
+    allow_observed_match: bool = False,
 ) -> tuple[EquivalenceStatus, dict[str, Any]]:
     """Two one-sided tests (normal approximation) for |mean_new - mean_old| < rel_tol * ref_mean."""
-    meta: dict[str, Any] = {
-        "mean_old": mean_old,
-        "mean_new": mean_new,
-        "diff": mean_new - mean_old,
-        "rel_tol": rel_tol,
-    }
-    finite_n = min(n_old, n_new)
-    ref = max(abs(mean_old), abs(mean_new), 1e-12)
-    delta = rel_tol * ref
-    meta["delta"] = delta
-    if finite_n < min_rows:
-        if abs(mean_new - mean_old) <= delta:
-            meta["reason"] = "min_rows_observed_within_margin"
-            return "equivalent", meta
-        meta["reason"] = "min_rows"
-        return "inconclusive", meta
-    if std_old is None or std_new is None:
-        if abs(mean_new - mean_old) <= delta:
-            meta["reason"] = "constant_or_missing_std"
-            return "equivalent", meta
-        meta["reason"] = "missing_std"
-        return "inconclusive", meta
-    var_old = float(std_old) ** 2
-    var_new = float(std_new) ** 2
-    se = _welch_se(var_old, n_old, var_new, n_new)
-    if se is None or se == 0.0:
-        if abs(mean_new - mean_old) <= delta:
-            return "equivalent", meta
-        return "drifted", meta
     diff = mean_new - mean_old
-    t_upper = (diff - delta) / se
-    t_lower = (diff + delta) / se
-    p_upper = _norm_cdf(t_upper)
-    p_lower = 1.0 - _norm_cdf(t_lower)
-    meta.update(
-        delta=delta,
-        se=se,
-        p_upper=p_upper,
-        p_lower=p_lower,
-        ci_low=diff - se * _z_crit(alpha),
-        ci_high=diff + se * _z_crit(alpha),
-    )
-    if se * 2 * _z_crit(alpha) > 2 * delta:
-        meta["reason"] = "ci_wider_than_margin"
+    delta = rel_tol * max(abs(mean_old), abs(mean_new), 1e-12)
+    meta: dict[str, Any] = {
+        "mean_old": mean_old, "mean_new": mean_new, "diff": diff, "rel_tol": rel_tol,
+        "delta": delta, "n_old": n_old, "n_new": n_new, "method": "observed",
+    }
+    too_small = min(n_old, n_new) < max(min_rows, 2)
+    if too_small or std_old is None or std_new is None:
+        if allow_observed_match and diff == 0 and min(n_old, n_new) > 0:
+            meta["reason"] = "equal_observed_values"
+            return "equivalent", meta
+        meta["reason"] = "min_rows" if too_small else "missing_std"
         return "inconclusive", meta
-    if p_upper < alpha and p_lower < alpha:
+    se = math.hypot(std_old / math.sqrt(n_old), std_new / math.sqrt(n_new))
+    if not math.isfinite(se):
+        meta["reason"] = "nonfinite_standard_error"
+        return "inconclusive", meta
+    if se == 0:
+        meta["reason"] = "constant"
+        return ("equivalent" if abs(diff) <= delta else "drifted"), meta
+
+    # Two one-sided tests at alpha correspond to a central 1 - 2*alpha interval.
+    half_width = NormalDist().inv_cdf(1 - alpha) * se
+    low, high = diff - half_width, diff + half_width
+    meta.update(
+        method="normal_tost", se=se, ci_level=1 - 2 * alpha, ci_low=low, ci_high=high,
+        p_upper=0.5 * math.erfc((delta - diff) / se / math.sqrt(2)),
+        p_lower=0.5 * math.erfc((delta + diff) / se / math.sqrt(2)),
+    )
+    if low > -delta and high < delta:
         return "equivalent", meta
-    return "drifted", meta
+    if low > delta or high < -delta:
+        return "drifted", meta
+    meta["reason"] = "interval_overlaps_margin"
+    return "inconclusive", meta
 
 
 def tost_sum_rel_equivalence(
@@ -262,6 +239,7 @@ def tost_sum_rel_equivalence(
     rel_tol: float,
     alpha: float,
     min_rows: int,
+    allow_observed_match: bool = False,
 ) -> tuple[EquivalenceStatus, dict[str, Any]]:
     # Scale each observation by its side's count so the estimated means are
     # totals and the standard errors are sqrt(n) * std, even for unequal n.
@@ -275,16 +253,12 @@ def tost_sum_rel_equivalence(
         rel_tol=rel_tol,
         alpha=alpha,
         min_rows=min_rows,
+        allow_observed_match=allow_observed_match,
     )
     del meta["mean_old"], meta["mean_new"]
     meta["sum_old"] = sum_old
     meta["sum_new"] = sum_new
     return status, meta
-
-
-def _z_crit(alpha: float) -> float:
-    # Two one-sided tests at level alpha use the same tail as 1-alpha confidence.
-    return 1.959963984540054 if alpha <= 0.05 else 1.6448536269514722
 
 
 def jensen_shannon(
