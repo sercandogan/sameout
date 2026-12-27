@@ -20,6 +20,7 @@ def quantile_literal(q: float) -> str:
 
 class Dialect(ABC):
     name: ClassVar[str]
+    lateral_values = False
     text_type = "VARCHAR"
     double_type = "DOUBLE"
     wide_integer_type = "DECIMAL(38,0)"
@@ -32,6 +33,12 @@ class Dialect(ABC):
 
     def varchar(self, expr: str) -> str:
         return f"CAST({expr} AS {self.text_type})"
+
+    def create_temporary_sql(self, name: str, query: str) -> str:
+        return f"CREATE TEMPORARY TABLE {name} AS {query}"
+
+    def temporary_reference(self, name: str) -> str:
+        return name
 
     def row_text(self, alias: str) -> str:
         return self.varchar(alias)
@@ -126,3 +133,32 @@ class Dialect(ABC):
 
     def categorical_counts_sql(self, name: str, topk_values: Sequence[str]) -> str:
         return drift.categorical_counts_sql(self, name, topk_values)
+
+    def paired_batch_sql(self, key: Key, columns: Sequence[tuple[str, str]]) -> str:
+        # Keep full per-measure customizations working until a dialect opts into batching.
+        if len(columns) == 1 or type(self).paired_sql is not Dialect.paired_sql:
+            return "\nUNION ALL\n".join(self.paired_sql(key, name, kind) for name, kind in columns)
+        return impact.paired_batch_sql(self, key, columns)
+
+    def profile_rows_sql(self, side: str | None, source: str, labels: Sequence[tuple[str, str, str]]) -> str:
+        """Return the long-form aggregate contract without repeating the source scan."""
+        prefix = f"'{side}' AS side, " if side else ""
+        if self.lateral_values:
+            rows = ", ".join(
+                f"({self.literal(kind)}, {self.literal(name)}, {self.literal(metric)}, {self.varchar(f'm{i}')})"
+                for i, (kind, name, metric) in enumerate(labels)
+            )
+            return (
+                f"SELECT {prefix}kind, column_name, metric, value FROM {source} "
+                f"CROSS JOIN LATERAL (VALUES {rows}) labels(kind, column_name, metric, value)"
+            )
+        metadata = " UNION ALL ".join(
+            f"SELECT {i} AS idx, {self.literal(kind)} AS kind, {self.literal(name)} AS column_name, "
+            f"{self.literal(metric)} AS metric"
+            for i, (kind, name, metric) in enumerate(labels)
+        )
+        cases = " ".join(f"WHEN {i} THEN {self.varchar(f'm{i}')}" for i in range(len(labels)))
+        return (
+            f"SELECT {prefix}kind, column_name, metric, CASE idx {cases} END AS value "
+            f"FROM {source} CROSS JOIN ({metadata}) labels"
+        )

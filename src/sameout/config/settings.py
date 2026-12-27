@@ -22,7 +22,11 @@ CheckAction = Literal["error", "info"]
 OnInconclusive = Literal["error", "warn", "strict"]
 FdrMode = Literal["bh", "none"]
 
-_FORBIDDEN_TOML_SECTIONS = frozenset({"execution", "schema", "stats", "checks", "sameout"})
+_FORBIDDEN_TOML_SECTIONS = frozenset({"schema", "stats", "checks", "sameout"})
+
+
+class ExecutionSettings(FrozenModel):
+    strategy: Literal["auto", "inline", "temporary"] = "auto"
 
 
 class DbtSettings(FrozenModel):
@@ -172,6 +176,7 @@ class Config(FrozenModel):
     sample: float | None = Field(default=None, gt=0, le=100)
     timeout_s: float = Field(default=30.0, gt=0)
     allow_nondeterministic: bool = False
+    execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     models: dict[str, ModelOverride] = Field(default_factory=dict)
     snowflake: SnowflakeSettings = Field(default_factory=SnowflakeSettings)
     dbt: DbtSettings = Field(default_factory=DbtSettings)

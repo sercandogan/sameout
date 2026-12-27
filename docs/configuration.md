@@ -16,6 +16,7 @@ Commit a root-level `sameout.toml` (no `[sameout]` wrapper). Validation uses `ex
 | `where`, `sample`, `sample_by` | root, models | SQL predicate, percentage, and stable sampling columns |
 | `timeout_s` | root, models | Query timeout |
 | `[dbt]` | root | `project_dir`, `profile`, `target`, `profiles_dir`, manifests, `compile` |
+| `[execution]` | root | [Comparison strategy](execution.md) with `strategy = "auto"` (default), `"inline"` or `"temporary"` |
 | `[snowflake]` | root | Snowflake connection fields |
 | `[models.<name>.columns.<col>]` | per column | `tolerance`, `ignore`, or `ignore_drift` only |
 

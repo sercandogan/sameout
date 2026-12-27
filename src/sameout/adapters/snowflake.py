@@ -274,6 +274,11 @@ class SnowflakeAdapter:
         except Exception as exc:  # noqa: BLE001
             raise UsageError(f"cannot connect to Snowflake: {_redact(str(exc), resolved)}") from exc
 
+    @property
+    def supports_temporary(self) -> bool:
+        # DDL can commit a transaction. Never issue it on a borrowed session.
+        return self._owns
+
     def execute(self, sql: str) -> list[dict[str, Any]]:
         try:
             with self._conn.cursor() as cur:

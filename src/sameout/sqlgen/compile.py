@@ -9,11 +9,14 @@ from sqlglot import parse_one
 from sameout.common.errors import UsageError
 from sameout.common.keys import Key, key_columns
 from sameout.sqlgen.dialects import Dialect, get_dialect, is_categorical_kind, is_numeric_kind
-from sameout.sqlgen.impact import metric_rows
+from sameout.sqlgen.profile import profile_sql
 from sameout.sqlgen.safety import strip_sql
+from sameout.sqlgen.template import render
 
 QUANTILES = [i / 10 for i in range(11)] + [0.95, 0.99]
 REPORT_QUANTILES = {"p50": "q5", "p95": "q11", "p99": "q12"}
+# Bound the number of aggregate expressions per SELECT on wide models.
+PROFILE_BATCH = 32
 SEP_CODE = 30
 HASH_SALT = "#sameout"
 
@@ -117,65 +120,35 @@ def compile_stage1(
     return _stage1_sql(old_sql, new_sql, d, enc, enc, key)
 
 
-def _stage1_sql(
-    old_sql: str, new_sql: str, d: Dialect, old_enc: str, new_enc: str, key: Key | None
-) -> str:
+def _checksum_sql(d: Dialect, side: str) -> str:
+    fields = [f"COUNT(*) AS {side}_n"]
+    for part, aggregate in (("sum", d.sum_wide), ("xor", d.bit_xor_agg)):
+        for i in (1, 2):
+            value = d.varchar(f"COALESCE({aggregate(f'h{i}')}, 0)")
+            fields.append(f"{value} AS {side}_{part}{i}")
+    return f"SELECT {', '.join(fields)} FROM sameout_{side}_h"
+
+
+def _stage1_sql(old_sql: str, new_sql: str, d: Dialect, old_enc: str, new_enc: str, key: Key | None) -> str:
     names = key_columns(key) if key else ()
     key_col = "".join(f"{d.q(name)} AS key_{i}, " for i, name in enumerate(names))
     grouping = "".join(f"key_{i}, " for i in range(len(names))) + "enc"
     metric = "keyed_mismatches" if key is not None else "row_mismatches"
     h1, h2 = _hash_pair(d, "enc")
-    sql = f"""{cte_prefix(old_sql, new_sql)},
-sameout_old_enc AS (
-  SELECT {key_col}{old_enc} AS enc FROM sameout_old
-),
-sameout_new_enc AS (
-  SELECT {key_col}{new_enc} AS enc FROM sameout_new
-),
-sameout_old_h AS (
-  SELECT {h1} AS h1, {h2} AS h2 FROM sameout_old_enc
-),
-sameout_new_h AS (
-  SELECT {h1} AS h1, {h2} AS h2 FROM sameout_new_enc
-),
-sameout_differences AS (
-  SELECT SUM(delta) AS excess FROM (
-    SELECT {grouping}, 1 AS delta FROM sameout_old_enc
-    UNION ALL
-    SELECT {grouping}, -1 AS delta FROM sameout_new_enc
-  ) combined
-  GROUP BY {grouping}
-  HAVING SUM(delta) <> 0
-)
-SELECT
-  COUNT(*) AS {metric},
-  COALESCE(SUM(CASE WHEN excess > 0 THEN excess ELSE 0 END), 0) AS old_only,
-  COALESCE(SUM(CASE WHEN excess < 0 THEN -excess ELSE 0 END), 0) AS new_only,
-  (SELECT COUNT(*) FROM sameout_old) AS old_n,
-  (SELECT COUNT(*) FROM sameout_new) AS new_n,
-  {d.varchar(f"(SELECT COALESCE({d.sum_wide('h1')}, 0) FROM sameout_old_h)")} AS old_sum1,
-  {d.varchar(f"(SELECT COALESCE({d.sum_wide('h2')}, 0) FROM sameout_old_h)")} AS old_sum2,
-  {d.varchar(f"(SELECT COALESCE({d.bit_xor_agg('h1')}, 0) FROM sameout_old_h)")} AS old_xor1,
-  {d.varchar(f"(SELECT COALESCE({d.bit_xor_agg('h2')}, 0) FROM sameout_old_h)")} AS old_xor2,
-  {d.varchar(f"(SELECT COALESCE({d.sum_wide('h1')}, 0) FROM sameout_new_h)")} AS new_sum1,
-  {d.varchar(f"(SELECT COALESCE({d.sum_wide('h2')}, 0) FROM sameout_new_h)")} AS new_sum2,
-  {d.varchar(f"(SELECT COALESCE({d.bit_xor_agg('h1')}, 0) FROM sameout_new_h)")} AS new_xor1,
-  {d.varchar(f"(SELECT COALESCE({d.bit_xor_agg('h2')}, 0) FROM sameout_new_h)")} AS new_xor2
-FROM sameout_differences
-"""
-    return _finalize(sql, d.name)
-
-
-def _metric_row(side: str, kind: str, column: str, metric: str, value_sql: str, dialect: Dialect) -> str:
-    col_lit = dialect.literal(column)
-    return (
-        "SELECT "
-        f"{dialect.literal(side)} AS side, "
-        f"{dialect.literal(kind)} AS kind, "
-        f"{col_lit} AS column_name, "
-        f"{dialect.literal(metric)} AS metric, "
-        f"{dialect.varchar(value_sql)} AS value"
+    sql = render(
+        "stage1",
+        inputs=cte_prefix(old_sql, new_sql),
+        key_col=key_col,
+        old_enc=old_enc,
+        new_enc=new_enc,
+        h1=h1,
+        h2=h2,
+        grouping=grouping,
+        metric=metric,
+        old_checksum=_checksum_sql(d, "old"),
+        new_checksum=_checksum_sql(d, "new"),
     )
+    return _finalize(sql, d.name)
 
 
 def compile_stage2(
@@ -191,137 +164,24 @@ def compile_stage2(
     d = get_dialect(dialect)
     parts: list[str] = []
     names = key_columns(key) if key else ()
-    for side, table in (("old", "sameout_old"), ("new", "sameout_new")):
-        parts.append(
-            _metric_row(side, "table", "", "n", f"(SELECT COUNT(*) FROM {table})", d)
-        )
-        if names:
-            label = ", ".join(names)
-            identifiers = ", ".join(d.q(name) for name in names)
-            groups = f"(SELECT COUNT(*) AS cnt FROM {table} GROUP BY {identifiers}) g"
-            for metric, expression in (
-                ("n_groups", f"SELECT COUNT(*) FROM {groups}"),
-                ("n_dup_keys", f"SELECT COUNT(*) FROM {groups} WHERE cnt > 1"),
-                ("max_rows_per_key", f"SELECT COALESCE(MAX(cnt), 0) FROM {groups}"),
-            ):
-                parts.append(_metric_row(side, "key", label, metric, f"({expression})", d))
-        n_sql = f"(SELECT COUNT(*) FROM {table})"
+    for side in ("old", "new"):
+        for start in range(0, max(1, len(columns)), PROFILE_BATCH):
+            parts.append(
+                profile_sql(
+                    d,
+                    side,
+                    columns[start : start + PROFILE_BATCH],
+                    names,
+                    QUANTILES,
+                    include_totals=include_totals,
+                    include_summary=start == 0,
+                )
+            )
         for name, kind in columns:
-            ident = d.q(name)
-            parts.append(
-                _metric_row(
-                    side,
-                    "column",
-                    name,
-                    "nulls",
-                    f"(SELECT COUNT(*) FROM {table} WHERE {ident} IS NULL)",
-                    d,
-                )
-            )
-            parts.append(
-                _metric_row(
-                    side,
-                    "column",
-                    name,
-                    "n_distinct",
-                    f"(SELECT COUNT(DISTINCT {ident}) FROM {table})",
-                    d,
-                )
-            )
-            parts.append(
-                _metric_row(
-                    side,
-                    "column",
-                    name,
-                    "null_rate",
-                    (
-                        f"(SELECT CASE WHEN {n_sql} = 0 THEN 0 ELSE "
-                        f"{d.dbl(f'(SELECT COUNT(*) FROM {table} WHERE {ident} IS NULL)')} "
-                        f"/ {d.dbl(n_sql)} END)"
-                    ),
-                    d,
-                )
-            )
-            if kind == "float":
-                nonfinite_n = (
-                    f"(SELECT COUNT(*) FROM {table} WHERE {ident} IS NOT NULL "
-                    f"AND NOT {d.finite_numeric(ident)})"
-                )
-                parts.append(
-                    _metric_row(
-                        side,
-                        "column",
-                        name,
-                        "nonfinite_rate",
-                        (
-                            f"(SELECT CASE WHEN {n_sql} = 0 THEN 0 ELSE "
-                            f"{d.dbl(nonfinite_n)} / {d.dbl(n_sql)} END)"
-                        ),
-                        d,
-                    )
-                )
-            if is_numeric_kind(kind):
-                finite = d.finite_numeric(ident) if kind == "float" else f"{ident} IS NOT NULL"
-                if include_totals and name not in names:
-                    total = f"(SELECT SUM({ident}) FROM {table} WHERE {finite})"
-                    parts.append(_metric_row(side, "column", name, "total", total, d))
-                parts.append(
-                    _metric_row(
-                        side,
-                        "column",
-                        name,
-                        "min",
-                        f"(SELECT MIN({ident}) FROM {table} WHERE {finite})",
-                        d,
-                    )
-                )
-                parts.append(
-                    _metric_row(
-                        side,
-                        "column",
-                        name,
-                        "max",
-                        f"(SELECT MAX({ident}) FROM {table} WHERE {finite})",
-                        d,
-                    )
-                )
-                parts.append(
-                    _metric_row(
-                        side,
-                        "column",
-                        name,
-                        "mean",
-                        f"(SELECT AVG({d.dbl(ident)}) FROM {table} WHERE {finite})",
-                        d,
-                    )
-                )
-                parts.append(
-                    _metric_row(
-                        side,
-                        "column",
-                        name,
-                        "std",
-                        f"(SELECT {d.stddev(d.dbl(ident))} FROM {table} WHERE {finite})",
-                        d,
-                    )
-                )
-                qselect = ", ".join(d.quantile_select_list(ident, QUANTILES))
-                quantiles = metric_rows(
-                    d, f"SELECT {qselect} FROM {table} WHERE {finite}",
-                    [f"q{i}" for i in range(len(QUANTILES))],
-                )
-                parts.append(
-                    f"SELECT '{side}' AS side, 'quantile' AS kind, {d.literal(name)} AS column_name, "
-                    f"metric, value FROM ({quantiles}) quantiles"
-                )
             if is_categorical_kind(kind):
                 parts.append(d.categorical_profile_sql(side, name, topk))
     union = "\nUNION ALL\n".join(parts)
-    sql = (
-        f"{cte_prefix(old_sql, new_sql)}\n"
-        f"SELECT side, kind, column_name, metric, value FROM (\n{union}\n) metrics\n"
-        "ORDER BY side, kind, column_name, metric, value\n"
-    )
+    sql = render("stage2", inputs=cte_prefix(old_sql, new_sql), metrics=union)
     return _finalize(sql, dialect)
 
 
@@ -337,28 +197,24 @@ def compile_stage3(
 ) -> str:
     d = get_dialect(dialect)
     parts: list[str] = []
+    measures = []
     for name, kind in columns:
         if is_numeric_kind(kind):
             if not key or name not in key_columns(key):
                 parts.append(d.wasserstein_sql(name, kind))
-                if key:
-                    parts.append(d.paired_sql(key, name, kind))
+                measures.append((name, kind))
             if edges.get(name):
                 parts.append(d.numeric_drift_sql(name, edges[name]))
         elif is_categorical_kind(kind):
             parts.append(d.categorical_counts_sql(name, topk_values.get(name, [])))
+    if key and measures:
+        for start in range(0, len(measures), PROFILE_BATCH):
+            parts.append(d.paired_batch_sql(key, measures[start : start + PROFILE_BATCH]))
     if not parts:
-        sql = (
-            f"{cte_prefix(old_sql, new_sql)}\n"
-            "SELECT 'none' AS kind, '' AS column_name, '' AS metric, '0' AS value\n"
-        )
+        sql = f"{cte_prefix(old_sql, new_sql)}\nSELECT 'none' AS kind, '' AS column_name, '' AS metric, '0' AS value\n"
         return _finalize(sql, dialect)
     union = "\nUNION ALL\n".join(parts)
-    sql = (
-        f"{cte_prefix(old_sql, new_sql)}\n"
-        f"SELECT kind, column_name, metric, value FROM (\n{union}\n) drift\n"
-        "ORDER BY kind, column_name, metric, value\n"
-    )
+    sql = render("stage3", inputs=cte_prefix(old_sql, new_sql), metrics=union)
     return _finalize(sql, dialect)
 
 
@@ -370,9 +226,7 @@ def infer_output_columns(sql: str, dialect: str) -> list[str] | None:
     return names
 
 
-def compile_stage1_rowhash(
-    old_sql: str, new_sql: str, *, dialect: str, key: Key | None = None
-) -> str:
+def compile_stage1_rowhash(old_sql: str, new_sql: str, *, dialect: str, key: Key | None = None) -> str:
     d = get_dialect(dialect)
     old_enc = d.row_text("sameout_old")
     new_enc = d.row_text("sameout_new")
@@ -397,9 +251,7 @@ def compile_emit_sql(
             inferred = [(name, "other") for name in old_names]
     cols = list(columns) if columns is not None else inferred
     if cols:
-        stage1 = compile_stage1(
-            old_sql, new_sql, cols, dialect=dialect, float_decimals=float_decimals, key=key
-        )
+        stage1 = compile_stage1(old_sql, new_sql, cols, dialect=dialect, float_decimals=float_decimals, key=key)
         stage2_cols = cols
         note = "-- Column names inferred from the SELECT list; types treated as text for emit-sql.\n"
     else:

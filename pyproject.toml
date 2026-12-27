@@ -58,7 +58,7 @@ Changelog = "https://github.com/sercandogan/sameout/blob/main/CHANGELOG.md"
 where = ["src"]
 
 [tool.setuptools.package-data]
-sameout = ["py.typed"]
+sameout = ["py.typed", "sqlgen/templates/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

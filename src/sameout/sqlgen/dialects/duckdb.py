@@ -5,6 +5,10 @@ from sameout.sqlgen.dialects.base import Dialect, quantile_literal
 
 class DuckDBDialect(Dialect):
     name = "duckdb"
+    lateral_values = True
+
+    def temporary_reference(self, name: str) -> str:
+        return f"temp.main.{name}"
 
     def row_hash(self, expr: str) -> str:
         return f"CAST(HASH({expr}) AS HUGEINT)"

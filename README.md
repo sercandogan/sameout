@@ -97,4 +97,4 @@ tolerance = 0.001
 
 For a repeatable statistical sample, use `--sample 10 --sample-by order_id` without a comparison key. With a key, sampling uses that key by default and checks the selected groups exactly. A sample can miss rare changes. Use `--sample 100` for full coverage.
 
-[Configuration](docs/configuration.md) · [dbt, CI and fuzzing](docs/dbt.md) · [Statistical checks](docs/statistics.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Configuration](docs/configuration.md) · [Execution and benchmarks](docs/execution.md) · [dbt, CI and fuzzing](docs/dbt.md) · [Statistical checks](docs/statistics.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
