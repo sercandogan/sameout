@@ -5,6 +5,7 @@ from sameout.sqlgen.dialects.base import Dialect
 
 class PostgresDialect(Dialect):
     name = "postgres"
+    lateral_values = True
     text_type = "TEXT"
     double_type = "DOUBLE PRECISION"
 

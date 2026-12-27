@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ _TABLE_SUFFIXES = {".parquet", ".csv", ".tsv", ".json"}
 
 class DuckDBAdapter:
     dialect = "duckdb"
+    supports_temporary = True
 
     def __init__(
         self,
@@ -74,6 +76,30 @@ class DuckDBAdapter:
         else:
             sql = f"CREATE VIEW {ident} AS SELECT * FROM read_csv_auto('{literal}')"
         self._conn.execute(sql)
+
+    def prefers_temporary(self, query: str) -> bool:
+        """Only stage large aggregations with a much smaller estimated output."""
+        try:
+            row = self._run(f"EXPLAIN (FORMAT JSON) {query}").fetchone()
+            if not row:
+                return False
+            plan = json.loads(row[1])[0]
+            output = int(plan["extra_info"]["Estimated Cardinality"])
+            pending = [plan]
+            largest_scan = 0
+            while pending:
+                node = pending.pop()
+                pending.extend(node["children"])
+                if node["name"].strip().endswith("SCAN"):
+                    largest_scan = max(largest_scan, int(node["extra_info"]["Estimated Cardinality"]))
+            return largest_scan >= 1_000_000 and 0 < output <= min(100_000, largest_scan // 8)
+        except (ValueError, KeyError, TypeError, IndexError):
+            return False  # Unknown estimates or a different plan format.
+        except UnverifiedError as exc:
+            # Older DuckDB releases may lack JSON plans. Never retry a timeout.
+            if "timed out" in str(exc):
+                raise
+            return False
 
     def execute(self, sql: str) -> list[dict[str, Any]]:
         result = self._run(sql)

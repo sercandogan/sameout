@@ -12,6 +12,7 @@ from sameout.common.errors import UnverifiedError, UsageError
 from sameout.common.keys import Key, key_columns
 from sameout.config.settings import Config
 from sameout.engine.checks import apply_bh_ks, enrich_equivalence_columns, evaluate
+from sameout.engine.execution import comparison_inputs
 from sameout.engine.models import (
     CheckResult,
     ColumnReport,
@@ -47,8 +48,8 @@ def check_equivalence(
     old_sql = apply_query_scope(old_sql, dialect=dialect, where=cfg.where)
     new_sql = apply_query_scope(new_sql, dialect=dialect, where=cfg.where)
     try:
-        guard_sql(old_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
-        guard_sql(new_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
+        old_tree = guard_sql(old_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
+        new_tree = guard_sql(new_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
     except UnverifiedError as exc:
         return CheckResult(verdict="unverified", dialect=dialect, message=str(exc))
 
@@ -124,6 +125,27 @@ def check_equivalence(
             rows=RowMetrics(),
         )
 
+    names = [name for name, _ in columns] + list(keys)
+    with comparison_inputs(adapter, cfg.execution, old_sql, new_sql, (old_tree, new_tree), names) as inputs:
+        return _compare_stages(
+            *inputs, adapter, cfg, columns, key, schema_changes, sample_by, analysis=analysis
+        )
+
+
+def _compare_stages(
+    old_sql: str,
+    new_sql: str,
+    adapter: Adapter,
+    cfg: Config,
+    columns: list[tuple[str, str]],
+    key: Key | None,
+    schema_changes: list[SchemaChange],
+    sample_by: Key | None,
+    *,
+    analysis: bool,
+) -> CheckResult:
+    dialect = adapter.dialect
+    sample = cfg.effective_sample
     stage1_sql = compile_stage1(
         old_sql,
         new_sql,

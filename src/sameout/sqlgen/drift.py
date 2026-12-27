@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from sameout.sqlgen.impact import metric_rows
+from sameout.sqlgen.template import render
 
 if TYPE_CHECKING:
     from sameout.sqlgen.dialects.base import Dialect
@@ -29,34 +30,21 @@ def _bins(d: Dialect, name: str, edges: Sequence[float]) -> str:
         bucket = f"CASE {cases} ELSE {count - 1} END"
     spine = " UNION ALL ".join(f"SELECT {i} AS bin" for i in range(count))
     finite = d.finite_numeric(ident)
-    return f"""
-SELECT spine.bin AS bin,
-       COALESCE(o.cnt, 0) AS n_old, COALESCE(n.cnt, 0) AS n_new,
-       SUM(COALESCE(o.cnt, 0)) OVER () AS tot_old,
-       SUM(COALESCE(n.cnt, 0)) OVER () AS tot_new
-FROM ({spine}) spine
-LEFT JOIN (
-  SELECT {bucket} AS bin, COUNT(*) AS cnt FROM sameout_old WHERE {finite} GROUP BY 1
-) o ON o.bin = spine.bin
-LEFT JOIN (
-  SELECT {bucket} AS bin, COUNT(*) AS cnt FROM sameout_new WHERE {finite} GROUP BY 1
-) n ON n.bin = spine.bin
-"""
+    return render("bins", spine=spine, bucket=bucket, finite=finite)
 
 
 def numeric_drift_sql(d: Dialect, name: str, edges: Sequence[float]) -> str:
     if not edges:
         raise ValueError("numeric drift requires at least one baseline edge")
     counts = metric_rows(d, "SELECT MAX(tot_old) AS n_old, MAX(tot_new) AS n_new FROM sameout_bins", ["n_old", "n_new"])
-    return f"""
-SELECT kind, column_name, metric, value FROM (
-  WITH sameout_bins AS ({_bins(d, name, edges)})
-  {d.psi_sql(name, edges)}
-  UNION ALL
-  {d.ks_sql(name, edges)}
-  UNION ALL
-  SELECT 'numeric' AS kind, {d.literal(name)} AS column_name, metric, value FROM ({counts}) totals
-) numeric_drift"""
+    return render(
+        "numeric_drift",
+        bins=_bins(d, name, edges),
+        psi=d.psi_sql(name, edges),
+        ks=d.ks_sql(name, edges),
+        label=d.literal(name),
+        counts=counts,
+    )
 
 
 def psi_sql(d: Dialect, name: str) -> str:
@@ -65,11 +53,7 @@ def psi_sql(d: Dialect, name: str) -> str:
         return d.greatest(ratio, "0.000001")
 
     score = d.varchar(f"SUM((p_new - p_old) * {d.ln('p_new / p_old')})")
-    return f"""
-SELECT 'numeric' AS kind, {d.literal(name)} AS column_name, 'psi' AS metric, {score} AS value
-FROM (
-  SELECT {share("old")} AS p_old, {share("new")} AS p_new FROM sameout_bins
-) shares"""
+    return render("psi", label=d.literal(name), score=score, old_share=share("old"), new_share=share("new"))
 
 
 def ks_sql(d: Dialect, name: str) -> str:
@@ -78,24 +62,24 @@ def ks_sql(d: Dialect, name: str) -> str:
         return f"SUM(n_{side}) OVER (ORDER BY bin ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) / {total}"
 
     score = d.varchar("MAX(ABS(cdf_old - cdf_new))")
-    return f"""
-SELECT 'numeric' AS kind, {d.literal(name)} AS column_name, 'ks' AS metric, {score} AS value
-FROM (
-  SELECT {cdf("old")} AS cdf_old, {cdf("new")} AS cdf_new FROM sameout_bins
-) cumulative"""
+    return render("ks", label=d.literal(name), score=score, old_cdf=cdf("old"), new_cdf=cdf("new"))
 
 
 def categorical_profile_sql(d: Dialect, side: str, name: str, topk: int) -> str:
     table = {"old": "sameout_old", "new": "sameout_new"}[side]
     ident = d.q(name)
     category = f"COALESCE({d.varchar(ident)}, '__NULL__')"
-    return f"""
-SELECT {d.literal(side)} AS side, 'topk' AS kind, {d.literal(name)} AS column_name,
-       {d.varchar("bucket")} AS metric, {d.varchar("cnt")} AS value
-FROM (
-  SELECT {category} AS bucket, COUNT(*) AS cnt FROM {table}
-  GROUP BY {ident} ORDER BY COUNT(*) DESC, {category} ASC LIMIT {max(1, int(topk))}
-) topk_src"""
+    return render(
+        "categorical_profile",
+        side=d.literal(side),
+        label=d.literal(name),
+        bucket=d.varchar("bucket"),
+        count=d.varchar("cnt"),
+        category=category,
+        table=table,
+        ident=ident,
+        limit=str(max(1, int(topk))),
+    )
 
 
 def categorical_counts_sql(d: Dialect, name: str, topk_values: Sequence[str]) -> str:
@@ -106,11 +90,13 @@ def categorical_counts_sql(d: Dialect, name: str, topk_values: Sequence[str]) ->
     else:
         bucket = category
     return "\nUNION ALL\n".join(
-        f"""
-SELECT 'categorical' AS kind, {d.literal(name)} AS column_name,
-       {d.concat(d.literal(side + ":"), "bucket")} AS metric, {d.varchar("cnt")} AS value
-FROM (
-  SELECT {bucket} AS bucket, COUNT(*) AS cnt FROM sameout_{side} GROUP BY 1
-) {side}_cat"""
+        render(
+            "categorical_counts",
+            label=d.literal(name),
+            metric=d.concat(d.literal(side + ":"), "bucket"),
+            count=d.varchar("cnt"),
+            bucket=bucket,
+            side=side,
+        )
         for side in ("old", "new")
     )
