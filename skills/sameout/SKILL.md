@@ -13,10 +13,18 @@ SQLFluff checks style. sameout proves a refactored dbt model returns the same nu
 - A PR changes `models/**/*.sql`.
 - You need a counterexample, not just a checksum mismatch.
 
+## Setup
+
+```bash
+sameout init    # optional: ~10-line sameout.toml with preset = "balanced"
+```
+
+Default terminal output is plain English (`PASS` / `FAIL` / `INCONCLUSIVE`). Use `--format json` or `-v` for PSI, KS, and TOST fields.
+
 ## dbt + Snowflake
 
 ```bash
-# Zero-config inside a dbt repo with profiles.yml
+# Zero-config inside a dbt repo with profiles.yml (balanced ±0.5%)
 sameout check --base origin/main --format json
 
 # Slim CI against a production manifest
@@ -44,7 +52,8 @@ Run `sameout diff --base HEAD --format json` to review an intentional edit. Comp
 ## Interpret check, query and fuzz results
 
 - `identical` / `equivalent`: exit 0
-- `changed`: exit 1. For `fuzz`, read `counterexample.tables`.
+- `changed` / `drifted`: exit 1. For `fuzz`, read `counterexample.tables`.
+- `inconclusive`: exit 3 when the sample is too small to prove the preset tolerance
 - usage error: exit 2
 - `unverified`: exit 3 (write SQL, multi-statement SQL, `NOW`/`RANDOM`/`UUID`, timeout, or newly added SQL with no base version)
 

@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from sqlglot import exp, parse_one
 
+from sameout.common.errors import UsageError
 from sameout.common.keys import Key, key_columns
 from sameout.sqlgen.dialects import Dialect, get_dialect, is_categorical_kind, is_numeric_kind
 from sameout.sqlgen.safety import strip_sql
@@ -19,6 +20,33 @@ def wrap_query(sql: str, alias: str) -> str:
     """Wrap user SQL so nested WITH / ORDER BY / LIMIT stay inside a derived table."""
     body = strip_sql(sql)
     return f"{alias} AS (\n  SELECT * FROM (\n{body}\n  ) AS {alias}_src\n)"
+
+
+def apply_query_scope(
+    sql: str,
+    *,
+    dialect: str,
+    where: str | None = None,
+    sample: float | None = None,
+    sample_by: Key | None = None,
+) -> str:
+    """Push optional filter and warehouse sampling guardrails around user SQL."""
+    body = strip_sql(sql)
+    if not where and sample is None:
+        return body
+    d = get_dialect(dialect)
+    predicates = [f"({where}\n)"] if where else []
+    if sample is not None and sample < 100:
+        if not sample_by:
+            raise UsageError("sampling requires --sample-by or --key with stable output columns")
+        # A common hash threshold selects the same clusters across sides and stages.
+        columns = [(name, "string") for name in key_columns(sample_by)]
+        hashed = d.row_hash(encode_row(d, columns, 0))
+        bucket = f"MOD(MOD({hashed}, 100000000) + 100000000, 100000000)"
+        predicates.append(f"{bucket} < {sample * 1000000:.10f}")
+    if not predicates:
+        return body
+    return f"SELECT * FROM (\n{body}\n) AS sameout_scoped WHERE " + " AND ".join(predicates)
 
 
 def cte_prefix(old_sql: str, new_sql: str) -> str:
@@ -107,17 +135,20 @@ sameout_old_h AS (
 ),
 sameout_new_h AS (
   SELECT {h1} AS h1, {h2} AS h2 FROM sameout_new_enc
+),
+sameout_differences AS (
+  SELECT SUM(delta) AS excess FROM (
+    SELECT {grouping}, 1 AS delta FROM sameout_old_enc
+    UNION ALL
+    SELECT {grouping}, -1 AS delta FROM sameout_new_enc
+  ) combined
+  GROUP BY {grouping}
+  HAVING SUM(delta) <> 0
 )
 SELECT
-  (SELECT COUNT(*) FROM (
-    SELECT {grouping} FROM (
-      SELECT {grouping}, 1 AS delta FROM sameout_old_enc
-      UNION ALL
-      SELECT {grouping}, -1 AS delta FROM sameout_new_enc
-    ) combined
-    GROUP BY {grouping}
-    HAVING SUM(delta) <> 0
-  ) differences) AS {metric},
+  COUNT(*) AS {metric},
+  COALESCE(SUM(CASE WHEN excess > 0 THEN excess ELSE 0 END), 0) AS old_only,
+  COALESCE(SUM(CASE WHEN excess < 0 THEN -excess ELSE 0 END), 0) AS new_only,
   (SELECT COUNT(*) FROM sameout_old) AS old_n,
   (SELECT COUNT(*) FROM sameout_new) AS new_n,
   {d.varchar(f"(SELECT COALESCE({d.sum_wide('h1')}, 0) FROM sameout_old_h)")} AS old_sum1,
@@ -128,6 +159,7 @@ SELECT
   {d.varchar(f"(SELECT COALESCE({d.sum_wide('h2')}, 0) FROM sameout_new_h)")} AS new_sum2,
   {d.varchar(f"(SELECT COALESCE({d.bit_xor_agg('h1')}, 0) FROM sameout_new_h)")} AS new_xor1,
   {d.varchar(f"(SELECT COALESCE({d.bit_xor_agg('h2')}, 0) FROM sameout_new_h)")} AS new_xor2
+FROM sameout_differences
 """
     return _finalize(sql, d.name)
 

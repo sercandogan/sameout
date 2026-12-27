@@ -48,7 +48,7 @@ def test_check_modified_sql(tmp_path: Path, capsys) -> None:  # type: ignore[no-
         code = main(["check", "keep.sql", "--base", "HEAD", "--db", str(db), "--format", "json"])
     assert code == 1
     payload = json.loads(capsys.readouterr().out)
-    assert payload["verdict"] == "changed"
+    assert payload["verdict"] in ("changed", "drifted")
     assert "Traceback" not in capsys.readouterr().err
 
 
@@ -60,7 +60,7 @@ def test_check_added_sql_is_unverified(tmp_path: Path, capsys) -> None:  # type:
         code = main(["check", "--base", "HEAD", "--db", str(db), "--format", "text"])
     captured = capsys.readouterr()
     assert code == 3
-    assert "unverified" in captured.out
+    assert "unverified" in captured.out.lower()
     assert "added.sql" in captured.out
     assert "Traceback" not in captured.err
 
@@ -84,7 +84,7 @@ def test_check_deleted_sql_is_changed(tmp_path: Path, capsys) -> None:  # type: 
         explicit = main(["check", "gone.sql", "--base", "HEAD", "--db", str(db), "--format", "text"])
         explicit_out = capsys.readouterr()
     assert auto == 1
-    assert json.loads(auto_out.out)["verdict"] == "changed"
+    assert json.loads(auto_out.out)["verdict"] in ("changed", "drifted")
     assert explicit == 1
     assert "deleted" in explicit_out.out
     assert "Traceback" not in auto_out.err + explicit_out.err
@@ -97,7 +97,7 @@ def test_check_renamed_sql_compares_old_path(tmp_path: Path, capsys) -> None:  #
         code = main(["check", "--base", "HEAD", "--db", str(db), "--format", "text"])
     captured = capsys.readouterr()
     assert code == 0
-    assert "identical" in captured.out
+    assert "identical" in captured.out.lower() or "PASS" in captured.out
     assert "renamed from oldname.sql" in captured.out
     assert "Traceback" not in captured.err
 
@@ -112,15 +112,15 @@ def test_check_clean_tree_exit_0(tmp_path: Path, capsys) -> None:  # type: ignor
     assert "Traceback" not in captured.err
 
 
-def test_check_toml_key_is_optional_when_column_missing(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
+def test_check_toml_key_is_required_when_column_missing(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
     repo, db = _init_repo(tmp_path)
     (repo / "sameout.toml").write_text('key = "order_id"\n', encoding="utf-8")
     _git(repo, "mv", "oldname.sql", "newname.sql")
     with _cwd(repo):
         code = main(["check", "newname.sql", "--base", "HEAD", "--db", str(db), "--format", "text"])
     captured = capsys.readouterr()
-    assert code == 0
-    assert "identical" in captured.out
+    assert code == 2
+    assert "order_id" in captured.err
     assert "Traceback" not in captured.err
 
 

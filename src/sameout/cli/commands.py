@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 from sameout.cli.options import (
@@ -10,6 +11,7 @@ from sameout.cli.options import (
     DbtListOptions,
     DbtResolveOptions,
     FuzzOptions,
+    InitOptions,
     QueryOptions,
     SqlOptions,
 )
@@ -30,12 +32,28 @@ from sameout.cli.resolve import (
 )
 from sameout.common.canonical import dumps
 from sameout.common.errors import UnverifiedError, UsageError
+from sameout.config.settings import DEFAULT_CONFIG_NAME, Config, starter_toml
 from sameout.dbt.resolve import emit_warnings, load_dbt_schema, resolve_model_sql, rewrite_sql_for_fuzz, select_models
 from sameout.engine.check import check_equivalence
 from sameout.engine.models import EXIT_OK, CheckResult
 from sameout.fuzz.search import format_fuzz_text, fuzz_equivalence
 from sameout.git.repo import git_root
 from sameout.sqlgen.dialects import normalize_dialect
+
+
+def _compare_cfg(cfg: Config, path: str, options: CheckOptions | QueryOptions) -> Config:
+    raw_exclude = getattr(options, "exclude_columns", None)
+    exclude = list(raw_exclude) if raw_exclude else None
+    return cfg.for_model(
+        path,
+        key=options.key,
+        mode=options.mode,
+        where=options.where,
+        sample=options.sample,
+        sample_by=options.sample_by,
+        exclude_columns=exclude,
+        timeout_s=options.timeout,
+    )
 
 
 def cmd_check(options: CheckOptions) -> int:
@@ -65,16 +83,23 @@ def cmd_check(options: CheckOptions) -> int:
         dialect = normalize_dialect(options.dialect or runtime.dialect)
         chunks = []
         for change in changes:
-            model_cfg = cfg.for_model(change.path, key=options.key, mode=options.mode)
+            model_cfg = _compare_cfg(cfg, change.path, options)
             old_sql, new_sql = sql_for_change(change, options.base, root, options, cfg, project)
             chunks.append(emit_pair(old_sql, new_sql, dialect, model_cfg))
         sys.stdout.write("\n".join(chunks))
         return EXIT_OK
-    adapter = open_runtime(runtime, cfg)
-    try:
+    model_configs = {change.path: _compare_cfg(cfg, change.path, options) for change in changes}
+    with ExitStack() as stack:
+        adapters = {}
         results: list[tuple[str, CheckResult]] = []
         for change in changes:
-            model_cfg = cfg.for_model(change.path, key=options.key, mode=options.mode)
+            model_cfg = model_configs[change.path]
+            timeout = model_cfg.effective_timeout_s
+            if timeout not in adapters:
+                adapter = open_runtime(runtime, model_cfg)
+                stack.callback(adapter.close)
+                adapters[timeout] = adapter
+            adapter = adapters[timeout]
             try:
                 result = check_change(change, options.base, root, adapter, model_cfg, options, project)
             except UnverifiedError as exc:
@@ -82,13 +107,17 @@ def cmd_check(options: CheckOptions) -> int:
                     raise
                 result = CheckResult(verdict="unverified", dialect=adapter.dialect, message=str(exc))
             results.append((change.path, result))
-    finally:
-        adapter.close()
-    return emit_results(results, options.format, analysis=options.command == "diff")
+    return emit_results(
+        results,
+        options.format,
+        analysis=options.command == "diff",
+        model_configs=model_configs,
+        verbose=options.verbose,
+    )
 
 
 def cmd_query(options: QueryOptions) -> int:
-    cfg = config_from_options(options).for_model(options.new, key=options.key, mode=options.mode)
+    cfg = _compare_cfg(config_from_options(options), options.new, options)
     project = dbt_project(options, cfg, search_from=Path.cwd())
     old_sql = read_and_resolve(options.old, options, cfg, project)
     new_sql = read_and_resolve(options.new, options, cfg, project)
@@ -110,7 +139,7 @@ def cmd_query(options: QueryOptions) -> int:
         result = check_equivalence(old_sql, new_sql, adapter, cfg)
     finally:
         adapter.close()
-    return emit_results([("query", result)], options.format)
+    return emit_results([("query", result)], options.format, cfg=cfg, verbose=options.verbose)
 
 
 def cmd_fuzz(options: FuzzOptions) -> int:
@@ -139,7 +168,7 @@ def cmd_fuzz(options: FuzzOptions) -> int:
         schema=schema,
         max_examples=options.max_examples,
         seed=options.seed,
-        timeout_s=cfg.timeout_s,
+        timeout_s=cfg.effective_timeout_s,
         allow_nondeterministic=cfg.allow_nondeterministic,
     )
     if options.format == "json":
@@ -166,6 +195,16 @@ def cmd_sql(options: SqlOptions) -> int:
         for path, old_sql, new_sql in pairs
     ]
     sys.stdout.write("\n".join(chunks))
+    return EXIT_OK
+
+
+def cmd_init(options: InitOptions) -> int:
+    target = Path(DEFAULT_CONFIG_NAME)
+    if target.is_file() and not options.force:
+        raise UsageError(f"{DEFAULT_CONFIG_NAME} already exists; pass --force to overwrite")
+    dbt = (Path.cwd() / "dbt_project.yml").is_file()
+    target.write_text(starter_toml(dbt=dbt), encoding="utf-8")
+    sys.stdout.write(f"wrote {target}\n")
     return EXIT_OK
 
 

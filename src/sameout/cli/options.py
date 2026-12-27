@@ -29,6 +29,7 @@ class DbtFlags(FrozenModel):
 
 
 class CompareFlags(DbtFlags):
+    verbose: bool = False
     mode: ComparisonMode | None = None
     db: str | None = None
     dsn: str | None = None
@@ -38,6 +39,10 @@ class CompareFlags(DbtFlags):
     format: OutputFormat = "text"
     allow_nondeterministic: bool = False
     timeout: float | None = Field(default=None, gt=0)
+    where: str | None = None
+    sample_by: Key | None = None
+    sample: float | None = Field(default=None, gt=0, le=100)
+    exclude_columns: list[str] | None = None
     emit_sql: bool = False
     dialect: DialectName | None = None
 
@@ -105,6 +110,13 @@ class FuzzOptions(DbtFlags):
         raise ValueError("this command requires --old and --new, a path plus --base, or --select plus --base")
 
 
+class InitOptions(FrozenModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    command: Literal["init"]
+    force: bool = False
+
+
 class DbtListOptions(DbtFlags):
     command: Literal["dbt"]
     dbt_command: Literal["list"]
@@ -127,6 +139,7 @@ CliOptions = (
     | QueryOptions
     | SqlOptions
     | FuzzOptions
+    | InitOptions
     | DbtListOptions
     | DbtResolveOptions
 )

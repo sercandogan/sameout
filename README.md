@@ -32,26 +32,19 @@ Use `diff` to see the impact of a change, such as excluding returned orders. Com
 
 ## Read the check result
 
-Adding 1 to each order total leaves the row count unchanged. Here's what sameout caught in the [Jaffle Shop example](examples/README.md).
+Default terminal output is plain English (no statistics jargon). Add `-v` or `--format json` when you want PSI, KS, and TOST details.
 
 ```text
-verdict: changed
-dialect: duckdb
-rows: old=99 new=99 delta=0
-failing checks:
-  - row_mismatch: normalized rows differ
-notes:
-  - numeric_drift [amount]: numeric min/max/mean changed
-    Metric     Before      After  Delta
-    Min             0          1     +1
-    Mean    16.888889  17.888889     +1
-    Max            58         59     +1
-stages_run: 1,2,3
+PASS query — rows differ, aggregate checks passed (±0.5%)
+2 rows → 2 rows (delta=+0)
+Unmatched rows — 2 old-only (100%), 2 new-only (100%)
 ```
 
-**Strict comparison is the default.** Row order can change. Duplicate counts must match. Floating-point and decimal values are rounded to six places by default.
+Here, two orders exchanged amounts. The aggregate checks pass even though both rows changed. Use `--key order_id` to catch reassignment. Unmatched counts include duplicate copies. One replacement contributes one old-only and one new-only row.
 
-For automation, add `--format json`. `check` exits 1 for a blocking difference. Both commands exit 2 for invalid input and 3 for unverified results.
+**Zero-config** `sameout check` uses the **balanced** preset (±0.5% equivalence). Use `preset = "exact"` or `--mode strict` for byte-for-byte normalized rows. With a `key`, values per key must match regardless of preset.
+
+`check` exits 1 for `changed` / `drifted`, 2 for usage errors, 3 for `unverified` or `inconclusive` (when the sample cannot prove the configured tolerance).
 
 ## Compare two SQL files without dbt
 
@@ -70,5 +63,28 @@ key = "order_id"
 [models.order_items]
 key = ["order_id", "product_id"]
 ```
+
+## `sameout.toml` (optional)
+
+```bash
+sameout init          # writes a commented starter file (refuses to overwrite)
+sameout init --force  # replace an existing sameout.toml
+```
+
+```toml
+preset = "balanced"   # exact | tight (±0.1%) | balanced (±0.5%) | loose (±2%)
+# tolerance = 0.001  # optional override, e.g. ±0.1%
+
+[models.orders]
+key = "order_id"
+where = "status = 'paid'"
+sample = 10
+ignore_drift = ["updated_at"]
+
+[models.orders.columns.amount]
+tolerance = 0.001
+```
+
+For a repeatable statistical sample, use `--sample 10 --sample-by order_id` without a comparison key. With a key, sampling uses that key by default and checks the selected groups exactly. A sample can miss rare changes. Use `--sample 100` for full coverage.
 
 [Configuration](docs/configuration.md) · [dbt, CI and fuzzing](docs/dbt.md) · [Statistical checks](docs/statistics.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

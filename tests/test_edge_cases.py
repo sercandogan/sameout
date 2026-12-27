@@ -21,7 +21,7 @@ def test_nested_cte_and_limit_identical() -> None:
             SELECT id, x FROM u ORDER BY x DESC, id DESC LIMIT 5
         """
         new = "SELECT id, x FROM t ORDER BY x DESC, id DESC LIMIT 5"
-        result = check_equivalence(old, new, adapter, Config())
+        result = check_equivalence(old, new, adapter, Config(preset="exact"))
         assert result.verdict == "identical"
     finally:
         adapter.close()
@@ -36,7 +36,7 @@ def test_empty_vs_nonempty_changed() -> None:
             "SELECT id FROM t WHERE 1 = 0",
             "SELECT id FROM t",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert result.verdict == "changed"
         assert result.rows["old_n"] == 0
@@ -50,13 +50,13 @@ def test_all_null_column_identical_and_shift() -> None:
     con, adapter = _adapter()
     try:
         con.execute("CREATE TABLE t AS SELECT i AS id, CAST(NULL AS DOUBLE) AS x FROM range(5) r(i)")
-        same = check_equivalence("SELECT id, x FROM t", "SELECT id, x FROM t", adapter, Config())
+        same = check_equivalence("SELECT id, x FROM t", "SELECT id, x FROM t", adapter, Config(preset="exact"))
         assert same.verdict == "identical"
         shifted = check_equivalence(
             "SELECT id, x FROM t",
             "SELECT id, COALESCE(x, 0) AS x FROM t",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert shifted.verdict == "changed"
     finally:
@@ -72,7 +72,7 @@ def test_constant_column_bins_detect_shift() -> None:
             "SELECT id, 3.0 AS x FROM t",
             "SELECT id, 9.0 AS x FROM t",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert result.verdict == "changed"
     finally:
@@ -99,14 +99,14 @@ def test_bool_date_timestamp_decimal() -> None:
             "SELECT id, flag, d, ts, amt FROM t",
             "SELECT id, flag, d, ts, amt FROM t",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert same.verdict == "identical"
         changed = check_equivalence(
             "SELECT id, flag, d, ts, amt FROM t",
             "SELECT id, TRUE AS flag, d, ts, amt FROM t",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert changed.verdict == "changed"
     finally:
@@ -127,13 +127,13 @@ def test_nan_and_inf_are_checksum_stable_and_distinct() -> None:
             SELECT 3, 1.25
             """
         )
-        same = check_equivalence("SELECT id, x FROM t", "SELECT id, x FROM t", adapter, Config())
+        same = check_equivalence("SELECT id, x FROM t", "SELECT id, x FROM t", adapter, Config(preset="exact"))
         assert same.verdict == "identical"
         changed = check_equivalence(
             "SELECT id, x FROM t",
             "SELECT id, CASE WHEN id = 1 THEN 0 ELSE x END AS x FROM t",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert changed.verdict == "changed"
     finally:
@@ -149,7 +149,7 @@ def test_float_rounding_treats_tiny_noise_as_identical() -> None:
             "SELECT id, x FROM t",
             "SELECT id, 1.0000002 AS x FROM t",
             adapter,
-            Config(float_decimals=6),
+            Config.for_test(preset="exact", float_decimals=6),
         )
         assert result.verdict == "identical"
     finally:

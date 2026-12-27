@@ -75,6 +75,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_dbt_args(fuzz)
 
+    init = sub.add_parser("init", help="Write a starter sameout.toml")
+    init.add_argument("--force", action="store_true", help="Overwrite an existing sameout.toml")
+
     dbt = sub.add_parser("dbt", help="Inspect or resolve dbt models")
     dbt_sub = dbt.add_subparsers(dest="dbt_command")
     dbt_list = dbt_sub.add_parser("list", help="List dbt model SQL files")
@@ -111,19 +114,20 @@ def _add_key_arg(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool) -> None:
+    parser.add_argument("-v", "--verbose", action="store_true", help="Show PSI, KS, and other raw statistics")
     parser.add_argument(
-        "--mode", choices=("strict", "statistical"), help="Override the unkeyed comparison mode"
+        "--mode", choices=("strict", "statistical"), help='Shorthand: strict → preset "exact", statistical → "balanced"'
     )
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     parser.epilog = """Reading the results
-  Strict mode and keyed checks require matching normalized rows.
-  Only unkeyed statistical mode can pass different rows. In [checks],
-  "error" blocks a pass and "info" reports a difference.
+  Default output is plain English. Use -v / --verbose or --format json for PSI, KS, and TOST details.
+  preset "exact" requires matching rows. Other presets check aggregates against limits (balanced: ±0.5%).
+  With a key, row values per key must match. ignore_drift lists columns where drift is informational only.
 
   row_count          Relative change in the number of rows.
   null_rate          Change in the share of NULL values.
   nonfinite_rate     Change in the share of NaN and infinite values.
-  numeric_drift      Change in min, max, mean, or numeric bucket shares.
+  numeric_drift      Mean, total, or numeric distribution outside limits.
   categorical_drift  Change in shares of the most common baseline values.
 
   PSI (Population Stability Index) measures shifts across buckets.
@@ -131,7 +135,7 @@ def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool)
   Larger scores mean more drift. Neither score is a percentage.
   Binned KS measures the largest gap between cumulative shares.
   Benjamini-Hochberg adjusts approximate KS p-values across columns.
-  KS and its p-values are diagnostic only. Use --format json for details."""
+  The KS distance has a preset limit. Its p-values are diagnostic only. Use --format json for details."""
     _add_key_arg(parser)
     parser.add_argument("--config", help="Path to sameout.toml")
     parser.add_argument("--format", choices=("json", "text", "markdown"), default="text")
@@ -142,6 +146,28 @@ def _add_shared_compare_args(parser: argparse.ArgumentParser, *, emit_sql: bool)
         default=None,
         metavar="SECONDS",
         help="Warehouse statement timeout in seconds; overrides timeout_s",
+    )
+    parser.add_argument("--where", help="SQL predicate applied to both sides (overrides config)")
+    parser.add_argument(
+        "--sample",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help="Repeatable sample percentage by --sample-by or --key",
+    )
+    parser.add_argument(
+        "--sample-by",
+        action="extend",
+        type=lambda value: [name.strip() for name in value.split(",")],
+        metavar="COLUMN[,COLUMN...]",
+        help="Stable sampling columns, independent of the comparison key",
+    )
+    parser.add_argument(
+        "--exclude-columns",
+        action="append",
+        default=None,
+        metavar="COLUMN",
+        help="Column omitted from comparison (repeatable)",
     )
     if emit_sql:
         parser.add_argument("--emit-sql", action="store_true", help="Print check SQL instead of executing")

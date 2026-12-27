@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 
 PSI_EPS = 1e-6
 
@@ -170,6 +171,120 @@ def categorical_psi(
     for key in keys:
         total += (q[key] - p[key]) * math.log(q[key] / p[key])
     return total
+
+
+def _norm_cdf(z: float) -> float:
+    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+
+
+def _welch_se(var_old: float, n_old: int, var_new: float, n_new: int) -> float | None:
+    if n_old < 2 or n_new < 2:
+        return None
+    if var_old < 0 or var_new < 0:
+        return None
+    return math.sqrt(var_old / n_old + var_new / n_new)
+
+
+EquivalenceStatus = Literal["equivalent", "drifted", "inconclusive"]
+
+
+def tost_mean_rel_equivalence(
+    *,
+    mean_old: float,
+    mean_new: float,
+    std_old: float | None,
+    std_new: float | None,
+    n_old: int,
+    n_new: int,
+    rel_tol: float,
+    alpha: float,
+    min_rows: int,
+) -> tuple[EquivalenceStatus, dict[str, Any]]:
+    """Two one-sided tests (normal approximation) for |mean_new - mean_old| < rel_tol * ref_mean."""
+    meta: dict[str, Any] = {
+        "mean_old": mean_old,
+        "mean_new": mean_new,
+        "diff": mean_new - mean_old,
+        "rel_tol": rel_tol,
+    }
+    finite_n = min(n_old, n_new)
+    ref = max(abs(mean_old), abs(mean_new), 1e-12)
+    delta = rel_tol * ref
+    meta["delta"] = delta
+    if finite_n < min_rows:
+        if abs(mean_new - mean_old) <= delta:
+            meta["reason"] = "min_rows_observed_within_margin"
+            return "equivalent", meta
+        meta["reason"] = "min_rows"
+        return "inconclusive", meta
+    if std_old is None or std_new is None:
+        if abs(mean_new - mean_old) <= delta:
+            meta["reason"] = "constant_or_missing_std"
+            return "equivalent", meta
+        meta["reason"] = "missing_std"
+        return "inconclusive", meta
+    var_old = float(std_old) ** 2
+    var_new = float(std_new) ** 2
+    se = _welch_se(var_old, n_old, var_new, n_new)
+    if se is None or se == 0.0:
+        if abs(mean_new - mean_old) <= delta:
+            return "equivalent", meta
+        return "drifted", meta
+    diff = mean_new - mean_old
+    t_upper = (diff - delta) / se
+    t_lower = (diff + delta) / se
+    p_upper = _norm_cdf(t_upper)
+    p_lower = 1.0 - _norm_cdf(t_lower)
+    meta.update(
+        delta=delta,
+        se=se,
+        p_upper=p_upper,
+        p_lower=p_lower,
+        ci_low=diff - se * _z_crit(alpha),
+        ci_high=diff + se * _z_crit(alpha),
+    )
+    if se * 2 * _z_crit(alpha) > 2 * delta:
+        meta["reason"] = "ci_wider_than_margin"
+        return "inconclusive", meta
+    if p_upper < alpha and p_lower < alpha:
+        return "equivalent", meta
+    return "drifted", meta
+
+
+def tost_sum_rel_equivalence(
+    *,
+    sum_old: float,
+    sum_new: float,
+    std_old: float | None,
+    std_new: float | None,
+    n_old: int,
+    n_new: int,
+    rel_tol: float,
+    alpha: float,
+    min_rows: int,
+) -> tuple[EquivalenceStatus, dict[str, Any]]:
+    # Scale each observation by its side's count so the estimated means are
+    # totals and the standard errors are sqrt(n) * std, even for unequal n.
+    status, meta = tost_mean_rel_equivalence(
+        mean_old=sum_old,
+        mean_new=sum_new,
+        std_old=std_old * n_old if std_old is not None else None,
+        std_new=std_new * n_new if std_new is not None else None,
+        n_old=n_old,
+        n_new=n_new,
+        rel_tol=rel_tol,
+        alpha=alpha,
+        min_rows=min_rows,
+    )
+    del meta["mean_old"], meta["mean_new"]
+    meta["sum_old"] = sum_old
+    meta["sum_new"] = sum_new
+    return status, meta
+
+
+def _z_crit(alpha: float) -> float:
+    # Two one-sided tests at level alpha use the same tail as 1-alpha confidence.
+    return 1.959963984540054 if alpha <= 0.05 else 1.6448536269514722
 
 
 def jensen_shannon(

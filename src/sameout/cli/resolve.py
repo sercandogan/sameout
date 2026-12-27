@@ -22,7 +22,7 @@ from sameout.engine.check import check_equivalence
 from sameout.engine.models import CheckResult, Finding
 from sameout.git.repo import SqlChange, change_for_path, git_root, git_show, list_sql_changes, repo_relative
 from sameout.profiles.runtime import RuntimeConnection, resolve_runtime_connection
-from sameout.sqlgen.compile import compile_emit_sql
+from sameout.sqlgen.compile import apply_query_scope, compile_emit_sql
 from sameout.sqlgen.safety import guard_sql, strip_sql
 
 
@@ -80,12 +80,22 @@ class SqlPairSource(DbtSource, Protocol):
     def base(self) -> str | None: ...
 
 
+def _cli_exclude_columns(options: ConfigSource) -> list[str] | None:
+    raw = getattr(options, "exclude_columns", None)
+    if not raw:
+        return None
+    return list(raw)
+
+
 def config_from_options(options: ConfigSource, *, search_from: Path | None = None) -> Config:
     cfg = load_config(options.config, search_from=search_from)
     return cfg.merged(
         allow_nondeterministic=options.allow_nondeterministic or None,
-        require_key=False,
+        require_key=True,
         timeout_s=options.timeout,
+        where=getattr(options, "where", None),
+        sample=getattr(options, "sample", None),
+        exclude_columns=_cli_exclude_columns(options),
     )
 
 
@@ -350,9 +360,9 @@ def runtime_from_options(
             db=db,
             dialect=dialect,
             project=project,
-            profile=options.profile,
-            target=options.target,
-            profiles_dir=options.profiles_dir,
+            profile=options.profile or cfg.dbt.profile,
+            target=options.target or cfg.dbt.target,
+            profiles_dir=options.profiles_dir or cfg.dbt.profiles_dir,
             toml_snowflake=cfg.snowflake,
         )
     except UsageError:
@@ -364,7 +374,7 @@ def runtime_from_options(
 def open_runtime(runtime: RuntimeConnection, cfg: Config) -> Any:
     return open_adapter(
         runtime.db,
-        timeout_s=cfg.timeout_s,
+        timeout_s=cfg.effective_timeout_s,
         adapter=runtime.adapter,
         dsn=runtime.dsn,
         snowflake=cfg.snowflake,
@@ -373,6 +383,11 @@ def open_runtime(runtime: RuntimeConnection, cfg: Config) -> Any:
 
 
 def emit_pair(old_sql: str, new_sql: str, dialect: str, cfg: Config) -> str:
+    where = cfg.where
+    sample = cfg.effective_sample
+    sample_by = cfg.sample_by or cfg.key
+    old_sql = apply_query_scope(old_sql, dialect=dialect, where=where, sample=sample, sample_by=sample_by)
+    new_sql = apply_query_scope(new_sql, dialect=dialect, where=where, sample=sample, sample_by=sample_by)
     guard_sql(old_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
     guard_sql(new_sql, dialect, allow_nondeterministic=cfg.allow_nondeterministic)
     return compile_emit_sql(

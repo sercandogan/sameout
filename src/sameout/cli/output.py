@@ -9,17 +9,33 @@ from typing import Any
 from sameout.common.canonical import dumps
 from sameout.config.settings import Config
 from sameout.engine.models import EXIT_CHANGED, EXIT_OK, CheckResult
+from sameout.engine.plain import format_plain, format_plain_markdown
 from sameout.engine.report import format_aggregates, format_markdown, format_text
 from sameout.sqlgen.compile import compile_stage1, compile_stage2
 from sameout.sqlgen.dialects import classify_type
 
 
-def emit_results(results: list[tuple[str, CheckResult]], fmt: str, *, analysis: bool = False) -> int:
+def emit_results(
+    results: list[tuple[str, CheckResult]],
+    fmt: str,
+    *,
+    analysis: bool = False,
+    cfg: Config | None = None,
+    model_configs: dict[str, Config] | None = None,
+    verbose: bool = False,
+) -> int:
     """Keep the observed verdict in diff reports, even when changes are intentional."""
     multiple = len(results) > 1
     items: list[dict[str, Any]] = []
     sections: list[str] = []
-    order = {"identical": 0, "equivalent": 1, "changed": 2, "unverified": 3}
+    order = {
+        "identical": 0,
+        "equivalent": 1,
+        "inconclusive": 2,
+        "changed": 3,
+        "drifted": 3,
+        "unverified": 4,
+    }
     worst = max((result for _, result in results), key=lambda result: order[result.verdict])
     for name, result in results:
         if analysis and result.verdict != "unverified":
@@ -31,11 +47,21 @@ def emit_results(results: list[tuple[str, CheckResult]], fmt: str, *, analysis: 
                 item["path"] = name
             items.append(item)
             continue
+        if model_configs is not None:
+            cfg = model_configs[name]
+        use_plain = cfg is not None and not analysis
         if fmt == "markdown":
-            section = format_markdown(result, title=name)
+            section = (
+                format_plain_markdown(result, cfg, title=name, verbose=verbose)
+                if use_plain and cfg is not None
+                else format_markdown(result, title=name)
+            )
         else:
-            title = f"## {name}\n" if multiple or analysis else ""
-            section = title + format_text(result)
+            if use_plain and cfg is not None:
+                section = format_plain(result, cfg, title=name, verbose=verbose)
+            else:
+                title = f"## {name}\n" if multiple or analysis else ""
+                section = title + format_text(result)
         if analysis:
             section += format_aggregates(result.columns, markdown=fmt == "markdown")
         sections.append(section)

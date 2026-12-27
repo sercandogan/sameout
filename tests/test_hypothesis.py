@@ -44,7 +44,7 @@ def test_checksum_row_order_invariance(rows: list[tuple[int | None, float | None
     try:
         sql_a = "SELECT k, x, c FROM t"
         sql_b = "SELECT k, x, c FROM t ORDER BY k DESC NULLS LAST, x DESC NULLS LAST, c DESC NULLS LAST"
-        result = check_equivalence(sql_a, sql_b, adapter, Config())
+        result = check_equivalence(sql_a, sql_b, adapter, Config(preset="exact"))
         assert result.verdict == "identical"
     finally:
         adapter.close()
@@ -65,7 +65,7 @@ def test_checksum_detects_row_change(rows: list[tuple[int, float]], extra: tuple
         old = "SELECT k, x FROM t"
         # A changed constant projection is a different multiset unless the table is empty.
         new = "SELECT k, x + 1 AS x FROM t"
-        result = check_equivalence(old, new, adapter, Config())
+        result = check_equivalence(old, new, adapter, Config(preset="exact"))
         assert result.rows["old_checksum"] != result.rows["new_checksum"]
         assert result.verdict == "changed"
     finally:
@@ -134,7 +134,7 @@ def test_cte_rewrite_matches_base_query(rows: list[tuple[int, float]]) -> None:
     try:
         old = "SELECT k, x FROM t WHERE x > 0"
         new = "WITH pos AS (SELECT k, x FROM t WHERE x > 0) SELECT k, x FROM pos"
-        result = check_equivalence(old, new, adapter, Config())
+        result = check_equivalence(old, new, adapter, Config(preset="exact"))
         assert result.verdict == "identical"
     finally:
         adapter.close()

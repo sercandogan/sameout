@@ -41,14 +41,14 @@ def test_cte_name_collisions_are_identical() -> None:
             "WITH base AS (SELECT order_id, amount FROM orders) SELECT * FROM base",
             "WITH base AS (SELECT order_id, amount FROM orders) SELECT order_id, amount FROM base",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert same_name.verdict == "identical"
         internal = check_equivalence(
             "WITH sameout_old AS (SELECT order_id FROM orders) SELECT * FROM sameout_old",
             "WITH sameout_new AS (SELECT order_id FROM orders) SELECT order_id FROM sameout_new",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert internal.verdict == "identical"
         con.execute("CREATE TABLE sameout_old AS SELECT 7 AS id")
@@ -56,7 +56,7 @@ def test_cte_name_collisions_are_identical() -> None:
             "SELECT id FROM sameout_old",
             "SELECT id FROM sameout_old",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert shadowed.verdict == "identical"
         assert shadowed.rows["old_n"] == 1
@@ -94,38 +94,38 @@ def test_set_operations_qualify_and_select_star_order() -> None:
             "SELECT id FROM t WHERE id <= 2 UNION SELECT id FROM t WHERE id = 1",
             "SELECT id FROM t WHERE id <= 2",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert union.verdict == "identical"
         union_all = check_equivalence(
             "SELECT id FROM t WHERE id <= 2 UNION ALL SELECT id FROM t WHERE id = 1",
             "SELECT id FROM t WHERE id <= 2 UNION SELECT id FROM t WHERE id = 1",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert union_all.verdict == "changed"
         intersect = check_equivalence(
             "SELECT id FROM t INTERSECT SELECT id FROM t WHERE id < 3",
             "SELECT id FROM t WHERE id < 3",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert intersect.verdict == "identical"
         except_ = check_equivalence(
             "SELECT id FROM t EXCEPT SELECT id FROM t WHERE id > 2",
             "SELECT id FROM t WHERE id <= 2",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert except_.verdict == "identical"
         qualify = check_equivalence(
             "SELECT id, v FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1",
             "SELECT id, v FROM (SELECT id, v, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM t) s WHERE rn = 1",
             adapter,
-            Config(),
+            Config(preset="exact"),
         )
         assert qualify.verdict == "identical"
-        reordered = check_equivalence("SELECT * FROM t", "SELECT v, id FROM t", adapter, Config())
+        reordered = check_equivalence("SELECT * FROM t", "SELECT v, id FROM t", adapter, Config(preset="exact"))
         assert reordered.verdict == "changed"
         assert any(item.change == "order" for item in reordered.schema_changes)
     finally:
@@ -211,26 +211,34 @@ def test_engine_detects_mean_variance_and_degenerate_shifts() -> None:
     con, adapter = _adapter()
     try:
         con.execute("CREATE TABLE tiny AS SELECT 1 AS id, 0.0 AS x")
-        tiny_same = check_equivalence("SELECT id, x FROM tiny", "SELECT id, x FROM tiny", adapter, Config())
+        tiny_same = check_equivalence(
+            "SELECT id, x FROM tiny", "SELECT id, x FROM tiny", adapter, Config(preset="exact")
+        )
         tiny_shift = check_equivalence(
-            "SELECT id, x FROM tiny", "SELECT id, x + 1 AS x FROM tiny", adapter, Config()
+            "SELECT id, x FROM tiny", "SELECT id, x + 1 AS x FROM tiny", adapter, Config(preset="exact")
         )
         assert tiny_same.verdict == "identical"
         assert tiny_shift.verdict == "changed"
         con.execute("CREATE TABLE zeros AS SELECT i AS id, 0.0 AS x FROM range(8) r(i)")
-        zeros = check_equivalence("SELECT id, x FROM zeros", "SELECT id, 1.0 AS x FROM zeros", adapter, Config())
+        zeros = check_equivalence(
+            "SELECT id, x FROM zeros", "SELECT id, 1.0 AS x FROM zeros", adapter, Config(preset="exact")
+        )
         assert zeros.verdict == "changed"
         con.execute("CREATE TABLE disc AS SELECT i AS id, (i % 3) AS x FROM range(30) r(i)")
-        disc = check_equivalence("SELECT id, x FROM disc", "SELECT id, x + 1 AS x FROM disc", adapter, Config())
+        disc = check_equivalence(
+            "SELECT id, x FROM disc", "SELECT id, x + 1 AS x FROM disc", adapter, Config(preset="exact")
+        )
         assert disc.verdict == "changed"
         con.execute("CREATE TABLE mean AS SELECT i AS id, CAST(i AS DOUBLE) AS x FROM range(1, 41) r(i)")
-        mean = check_equivalence("SELECT id, x FROM mean", "SELECT id, x + 10 AS x FROM mean", adapter, Config())
+        mean = check_equivalence(
+            "SELECT id, x FROM mean", "SELECT id, x + 10 AS x FROM mean", adapter, Config(preset="exact")
+        )
         assert mean.verdict == "changed"
         assert check_equivalence(
             "SELECT id, x FROM mean",
             "SELECT id, x * 2 AS x FROM mean",
             adapter,
-            Config(),
+            Config(preset="exact"),
         ).verdict == "changed"
         con.execute(
             """
@@ -241,11 +249,13 @@ def test_engine_detects_mean_variance_and_degenerate_shifts() -> None:
             """
         )
         heavy = check_equivalence(
-            "SELECT id, x FROM heavy", "SELECT id, x + 10 AS x FROM heavy", adapter, Config()
+            "SELECT id, x FROM heavy", "SELECT id, x + 10 AS x FROM heavy", adapter, Config(preset="exact")
         )
         assert heavy.verdict == "changed"
         con.execute("CREATE TABLE pair AS SELECT * FROM (VALUES (0, 0.0), (0, 10.0)) t(k, x)")
-        pair = check_equivalence("SELECT k, x FROM pair", "SELECT k, x + 1 AS x FROM pair", adapter, Config())
+        pair = check_equivalence(
+            "SELECT k, x FROM pair", "SELECT k, x + 1 AS x FROM pair", adapter, Config(preset="exact")
+        )
         assert pair.verdict == "changed"
     finally:
         adapter.close()
